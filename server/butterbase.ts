@@ -80,15 +80,6 @@ export async function queryProductContext(business: Business, query: string) {
 }
 
 function localProductContext(business: Business) {
-  if (business.name.toLowerCase().includes("cloudsync")) {
-    return [
-      "CloudSync is a B2B file sync platform for engineering teams that need secure repo-adjacent collaboration and audit trails.",
-      "It helps teams keep product, security, and customer-facing files synchronized without pushing large files into Git.",
-      "Common buying triggers include security reviews, customer audit requests, slow release handoffs, and replacing ad hoc shared drives.",
-      "CloudSync supports role-based access, audit history, and collaboration workflows for engineering and go-to-market teams."
-    ].join("\n");
-  }
-
   return business.description || "No specific product docs available.";
 }
 
@@ -114,7 +105,8 @@ export async function ingestProductDoc(
     chunk_size: 512,
     chunk_overlap: 50
   }).catch((error) => {
-    if (!String(error).includes("VALIDATION_DUPLICATE_NAME")) throw error;
+    const msg = String(error);
+    if (!msg.includes("VALIDATION_DUPLICATE_NAME") && !msg.includes("RESOURCE_CONFLICT")) throw error;
   });
 
   const data = await callMcpTool<{ documentId?: string; document_id?: string; status?: "pending" | "processing" | "ready" | "failed" }>(
@@ -164,6 +156,8 @@ Objection handling:
 - Timing concern: offer a concise overview they can use when timing is better.
 - Competitor concern: ask what they are evaluating on so you can give the right context.
 - Not the decision maker: ask who should be looped in and offer tailored context.
+
+${business.agentPrompt ? `\nADDITIONAL INSTRUCTIONS:\n${business.agentPrompt}\n` : ""}
 
 BUSINESS:
 ${business.description}

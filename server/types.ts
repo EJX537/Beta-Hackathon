@@ -14,6 +14,7 @@ export type Business = {
   calendlyUrl?: string;
   humanName?: string;
   agentName: string;
+  agentPrompt?: string;
   createdAt: string;
   updatedAt: string;
 };

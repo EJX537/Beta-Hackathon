@@ -8,6 +8,7 @@ import { clearDebugEvents, debugLog, getDebugEvents, maskPhone } from "./debugLo
 import { getSpectrumStatus } from "./spectrumClient";
 import { startSpectrumListener } from "./spectrumListener";
 import { addSSEClient, removeSSEClient, shutdown as realtimeShutdown } from "./realtime";
+import { authGuard, handleSignup, handleLogin, handleLogout, handleVerifyEmail } from "./auth";
 
 const port = Number(Bun.env.PORT || 3100);
 const hostname = Bun.env.HOST || "127.0.0.1";
@@ -18,7 +19,7 @@ function json(data: unknown, init?: ResponseInit) {
     headers: {
       "Content-Type": "application/json",
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "Content-Type, X-Photon-Signature",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Photon-Signature",
       "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
       ...init?.headers
     }
@@ -52,6 +53,45 @@ Bun.serve({
     const url = new URL(req.url);
 
     if (req.method === "OPTIONS") return json({});
+
+    // Auth routes (no auth required)
+    if (url.pathname === "/api/auth/signup" && req.method === "POST") {
+      try {
+        const result = await handleSignup(await req.json());
+        return json(result, { status: 201 });
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : "Signup failed" }, { status: 400 });
+      }
+    }
+
+    if (url.pathname === "/api/auth/login" && req.method === "POST") {
+      try {
+        const result = await handleLogin(await req.json());
+        return json(result);
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : "Login failed" }, { status: 401 });
+      }
+    }
+
+    if (url.pathname === "/api/auth/logout" && req.method === "POST") {
+      await handleLogout(req.headers.get("Authorization"));
+      return json({ ok: true });
+    }
+
+    if (url.pathname === "/api/auth/me" && req.method === "GET") {
+      const session = await authGuard(req);
+      if (!session) return json({ error: "Unauthorized" }, { status: 401 });
+      return json({ user: session.user });
+    }
+
+    if (url.pathname === "/api/auth/verify-email" && req.method === "POST") {
+      try {
+        const result = await handleVerifyEmail(await req.json());
+        return json(result);
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : "Verification failed" }, { status: 400 });
+      }
+    }
 
     // SSE endpoint for real-time push updates
     if (url.pathname === "/api/events" && req.method === "GET") {
@@ -105,6 +145,14 @@ Bun.serve({
 
     if (url.pathname === "/health") {
       return json({ ok: true, service: "textrep-api", store: getStoreMode() });
+    }
+
+    // Auth guard for all remaining /api/ routes
+    if (url.pathname.startsWith("/api/")) {
+      const session = await authGuard(req);
+      if (!session) {
+        return json({ error: "Unauthorized" }, { status: 401 });
+      }
     }
 
     if (url.pathname === "/api/debug/events" && req.method === "GET") {
@@ -169,8 +217,13 @@ Bun.serve({
     }
 
     if (url.pathname === "/api/businesses" && req.method === "POST") {
-      const payload = await req.json();
-      return json(await store.upsertBusiness(payload), { status: 201 });
+      try {
+        const business = await store.upsertBusiness(await req.json());
+        return json({ business }, { status: 201 });
+      } catch (error) {
+        console.error("POST /api/businesses error", error);
+        return json({ error: "Internal server error" }, { status: 500 });
+      }
     }
 
     const businessMatch = url.pathname.match(/^\/api\/businesses\/([^/]+)$/);
@@ -253,7 +306,7 @@ Bun.serve({
         payload = await req.json().catch(() => ({}));
       }
 
-      const filename = String(payload.filename || "cloudsync-one-pager.txt");
+      const filename = String(payload.filename || "product-docs.txt");
       const fileType = String(payload.fileType || filename.split(".").pop() || "txt").replace(/^\./, "");
       const content = String(payload.content || "");
       const ingestResult = await ingestProductDoc(business, { filename, fileType, content }).catch((error) => {

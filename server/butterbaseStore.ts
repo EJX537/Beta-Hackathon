@@ -43,6 +43,7 @@ function businessFromRow(row: any): Business {
     calendlyUrl: row.calendly_url || undefined,
     humanName: row.human_name || undefined,
     agentName: row.agent_name || "Alex",
+    agentPrompt: row.agent_prompt || undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -59,7 +60,8 @@ function businessToRow(input: Partial<Business>) {
     lead_score_threshold: input.leadScoreThreshold,
     calendly_url: input.calendlyUrl,
     human_name: input.humanName,
-    agent_name: input.agentName
+    agent_name: input.agentName,
+    agent_prompt: input.agentPrompt
   };
 }
 

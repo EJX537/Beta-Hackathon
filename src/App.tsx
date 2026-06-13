@@ -17,6 +17,7 @@ import {
   Bug,
   Calendar,
   FileText,
+  LogOut,
   RefreshCw,
   Save,
   Settings,
@@ -24,18 +25,22 @@ import {
   Upload,
 } from "lucide-solid";
 import {
-  addDemoDoc,
+  uploadDoc,
   bookMeeting,
+  checkAuth,
   clearDebugEvents,
+  createBusiness,
   getCalendarStatus,
   getDebugDiagnostics,
   getDebugEvents,
   getState,
+  logout,
   sendManualReply,
   updateBusiness,
   updateLead,
 } from "./lib/api";
-import type { Business, LeadStatus } from "./lib/types";
+import type { LeadStatus } from "./lib/types";
+import Login from "./components/Login";
 import { LeadCard } from "./components/LeadCard";
 import { Conversation } from "./components/Conversation";
 import { Metric } from "./components/Metric";
@@ -66,6 +71,9 @@ const navItems = [
 ];
 
 export default function App() {
+  const [authenticated, setAuthenticated] = createSignal<boolean | "loading">("loading");
+  const [initialized, setInitialized] = createSignal(false);
+
   async function loadDashboard() {
     try {
       return await getState();
@@ -75,11 +83,12 @@ export default function App() {
     }
   }
 
-  const [state, { refetch }] = createResource(loadDashboard);
+  // Resources won't fetch until initialized() becomes true (after auth)
+  const [state, { refetch }] = createResource(() => initialized() || undefined, loadDashboard);
   const [diagnostics, { refetch: refetchDiagnostics }] =
-    createResource(getDebugDiagnostics);
+    createResource(() => initialized() || undefined, getDebugDiagnostics);
   const [debugEvents, { refetch: refetchDebugEvents }] =
-    createResource(getDebugEvents);
+    createResource(() => initialized() || undefined, getDebugEvents);
   const [activeLeadId, setActiveLeadId] = createSignal<string>();
   const [view, setView] = createSignal<"pipeline" | "settings" | "debug">(
     "pipeline",
@@ -98,6 +107,18 @@ export default function App() {
 
   const dashboard = createMemo(() => state.latest || state());
   const business = createMemo(() => dashboard()?.businesses[0]);
+  const currentBusiness = createMemo(() => business() || {
+    id: "",
+    name: "",
+    description: "",
+    phoneNumber: "",
+    ownerEmail: "",
+    humanName: "",
+    agentName: "Alex",
+    leadScoreThreshold: 70,
+    createdAt: "",
+    updatedAt: "",
+  });
   const leads = createMemo(() => dashboard()?.leads || []);
   const activeLead = createMemo(
     () => leads().find((lead) => lead.id === activeLeadId()) || leads()[0],
@@ -144,60 +165,51 @@ export default function App() {
     ]);
   }
 
+  async function handleLogout() {
+    await logout();
+    setAuthenticated(false);
+  }
+
   onMount(() => {
-    // Check if Google Calendar is configured
-    getCalendarStatus()
-      .then((status) => setCalendarConfigured(status.configured))
-      .catch(() => {});
+    checkAuth().then((ok) => {
+      setAuthenticated(ok);
+      if (ok) {
+        setInitialized(true);
 
-    // Initial fetch to populate dashboard
-    refetch();
-    refetchDiagnostics();
-    refetchDebugEvents();
+        // Check if Google Calendar is configured
+        getCalendarStatus()
+          .then((status) => setCalendarConfigured(status.configured))
+          .catch(() => {});
 
-    // Connect to SSE for real-time push updates
-    const eventSource = new EventSource("/api/events");
+        // Connect to SSE for real-time push updates
+        const eventSource = new EventSource("/api/events");
 
-    eventSource.addEventListener("connected", () => {
-      sseConnected[1](true);
-    });
+        eventSource.addEventListener("connected", () => {
+          sseConnected[1](true);
+        });
 
-    eventSource.addEventListener("message", (event) => {
-      try {
-        const msg: ButterbaseChangeEvent = JSON.parse(event.data);
-        if (msg.type !== "change") return;
-        refetch();
-      } catch {
-        // skip malformed messages
+        eventSource.addEventListener("message", (event) => {
+          try {
+            const msg: ButterbaseChangeEvent = JSON.parse(event.data);
+            if (msg.type !== "change") return;
+            refetch();
+          } catch {
+            // skip malformed messages
+          }
+        });
+
+        eventSource.addEventListener("error", () => {
+          sseConnected[1](false);
+        });
+
+        onCleanup(() => {
+          eventSource.close();
+        });
       }
-    });
-
-    eventSource.addEventListener("error", () => {
-      sseConnected[1](false);
-    });
-
-    onCleanup(() => {
-      eventSource.close();
     });
   });
 
-  async function saveBusiness(form: HTMLFormElement, current: Business) {
-    setSaving(true);
-    const data = new FormData(form);
-    await updateBusiness(current.id, {
-      name: String(data.get("name") || ""),
-      description: String(data.get("description") || ""),
-      phoneNumber: String(data.get("phoneNumber") || ""),
-      ownerEmail: String(data.get("ownerEmail") || ""),
-      slackWebhookUrl: String(data.get("slackWebhookUrl") || ""),
-      calendlyUrl: String(data.get("calendlyUrl") || ""),
-      humanName: String(data.get("humanName") || ""),
-      agentName: String(data.get("agentName") || "Alex"),
-      leadScoreThreshold: Number(data.get("leadScoreThreshold") || 70),
-    });
-    await refetch();
-    setSaving(false);
-  }
+
 
   const events = createMemo(() => debugEvents()?.events || []);
 
@@ -213,6 +225,15 @@ export default function App() {
     navItems.find((n) => n.id === view())?.label || "Pipeline";
 
   return (
+    <Show when={authenticated() !== "loading"} fallback={
+      <div class="flex h-screen items-center justify-center bg-mist">
+        <div class="flex items-center gap-3 rounded-xl bg-white px-6 py-4 shadow-soft">
+          <RefreshCw size={18} class="animate-spin text-moss" />
+          <span class="text-sm text-ink/60">Loading...</span>
+        </div>
+      </div>
+    }>
+      <Show when={authenticated()} fallback={<Login onLogin={() => setAuthenticated(true)} />}>
     <div class="flex h-screen bg-mist">
       {/* Error toast */}
       <Show when={error()}>
@@ -282,6 +303,14 @@ export default function App() {
                 {activeLead()?.name || activeLead()?.phoneNumber}
               </span>
             </Show>
+            <button
+              type="button"
+              title="Sign out"
+              class="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-black/10 bg-white text-ink/50 hover:bg-mist hover:text-ink transition-colors"
+              onClick={handleLogout}
+            >
+              <LogOut size={16} />
+            </button>
             <button
               type="button"
               title="Refresh"
@@ -706,172 +735,191 @@ export default function App() {
             {/* ========== SETTINGS VIEW ========== */}
             <Match when={view() === "settings"}>
               <div class="overflow-y-auto px-6 py-6">
-                <Show when={business()}>
-                  {(current) => (
-                    <div class="grid gap-6 lg:grid-cols-[1fr_380px]">
-                      <form
-                        class="rounded-xl bg-white p-6 shadow-soft"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          saveBusiness(event.currentTarget, current());
-                        }}
-                      >
-                        <h1 class="text-base font-semibold">
-                          Business Profile
-                        </h1>
-                        <div class="mt-6 grid gap-5 md:grid-cols-2">
-                          <label class="text-sm">
-                            <span class="font-medium text-ink/70">
-                              Business name
-                            </span>
-                            <input
-                              name="name"
-                              value={current().name}
-                              class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
-                            />
-                          </label>
-                          <label class="text-sm">
-                            <span class="font-medium text-ink/70">
-                              TextRep number
-                            </span>
-                            <input
-                              name="phoneNumber"
-                              value={current().phoneNumber}
-                              class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
-                            />
-                          </label>
-                          <label class="text-sm">
-                            <span class="font-medium text-ink/70">
-                              Owner email
-                            </span>
-                            <input
-                              name="ownerEmail"
-                              value={current().ownerEmail}
-                              class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
-                            />
-                          </label>
-                          <label class="text-sm">
-                            <span class="font-medium text-ink/70">
-                              Agent name
-                            </span>
-                            <input
-                              name="agentName"
-                              value={current().agentName}
-                              class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
-                            />
-                          </label>
-                          <label class="text-sm">
-                            <span class="font-medium text-ink/70">
-                              Human handoff name
-                            </span>
-                            <input
-                              name="humanName"
-                              value={current().humanName || ""}
-                              class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
-                            />
-                          </label>
-                          <label class="text-sm">
-                            <span class="font-medium text-ink/70">
-                              Hot lead threshold
-                            </span>
-                            <input
-                              name="leadScoreThreshold"
-                              type="number"
-                              min="0"
-                              max="100"
-                              value={current().leadScoreThreshold}
-                              class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
-                            />
-                          </label>
-                          <label class="text-sm md:col-span-2">
-                            <span class="font-medium text-ink/70">
-                              Slack webhook URL
-                            </span>
-                            <input
-                              name="slackWebhookUrl"
-                              value={current().slackWebhookUrl || ""}
-                              class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
-                            />
-                          </label>
-                          <label class="text-sm md:col-span-2">
-                            <span class="font-medium text-ink/70">
-                              Calendly URL
-                            </span>
-                            <input
-                              name="calendlyUrl"
-                              value={current().calendlyUrl || ""}
-                              class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
-                            />
-                          </label>
-                          <label class="text-sm md:col-span-2">
-                            <span class="font-medium text-ink/70">
-                              Business description
-                            </span>
-                            <textarea
-                              name="description"
-                              rows="5"
-                              class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
-                            >
-                              {current().description}
-                            </textarea>
-                          </label>
-                        </div>
-                        <button
-                          type="submit"
-                          class="mt-6 inline-flex items-center gap-2 rounded-lg bg-ink px-5 py-2.5 text-sm font-medium text-white hover:bg-ink/90 transition-colors"
-                        >
-                          <Save size={16} />{" "}
-                          {saving() ? "Saving..." : "Save Changes"}
-                        </button>
-                      </form>
+                <div class="grid gap-6 lg:grid-cols-[1fr_380px]">
+                  <form
+                    class="rounded-xl bg-white p-6 shadow-soft"
+                    onSubmit={async (event) => {
+                      event.preventDefault();
+                      setSaving(true);
+                      const form = event.currentTarget;
+                      const data = new FormData(form);
+                      const body = {
+                        name: String(data.get("name") || ""),
+                        description: String(data.get("description") || ""),
+                        phoneNumber: String(data.get("phoneNumber") || ""),
+                        ownerEmail: String(data.get("ownerEmail") || ""),
+                        humanName: String(data.get("humanName") || ""),
+                        agentName: String(data.get("agentName") || "Alex"),
+                        agentPrompt: String(data.get("agentPrompt") || ""),
+                        leadScoreThreshold: Number(data.get("leadScoreThreshold") || 70),
+                      };
+                      try {
+                        if (currentBusiness().id) {
+                          await updateBusiness(currentBusiness().id, body);
+                        } else {
+                          await createBusiness(body);
+                        }
+                        await refetch();
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : "Failed to save");
+                      } finally {
+                        setSaving(false);
+                      }
+                    }}
+                  >
+                    <h1 class="text-base font-semibold">
+                      Business Profile
+                    </h1>
+                    <div class="mt-6 grid gap-5 md:grid-cols-2">
+                      <label class="text-sm">
+                        <span class="font-medium text-ink/70">
+                          Business name
+                        </span>
+                        <input
+                          name="name"
+                          value={currentBusiness().name ?? ""}
+                          class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
+                        />
+                      </label>
+                      <label class="text-sm">
+                        <span class="font-medium text-ink/70">
+                          TextRep number
+                        </span>
+                        <input
+                          name="phoneNumber"
+                          value={currentBusiness().phoneNumber ?? ""}
+                          class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
+                        />
+                      </label>
+                      <label class="text-sm">
+                        <span class="font-medium text-ink/70">
+                          Owner email
+                        </span>
+                        <input
+                          name="ownerEmail"
+                          value={currentBusiness().ownerEmail ?? ""}
+                          class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
+                        />
+                      </label>
+                      <label class="text-sm">
+                        <span class="font-medium text-ink/70">
+                          Agent name
+                        </span>
+                        <input
+                          name="agentName"
+                          value={currentBusiness().agentName ?? ""}
+                          class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
+                        />
+                      </label>
+                      <label class="text-sm">
+                        <span class="font-medium text-ink/70">
+                          Human handoff name
+                        </span>
+                        <input
+                          name="humanName"
+                          value={currentBusiness().humanName ?? ""}
+                          class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
+                        />
+                      </label>
+                      <label class="text-sm">
+                        <span class="font-medium text-ink/70">
+                          Hot lead threshold
+                        </span>
+                        <input
+                          name="leadScoreThreshold"
+                          type="number"
+                          min="0"
+                          max="100"
+                          value={currentBusiness().leadScoreThreshold}
+                          class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
+                        />
+                      </label>
 
-                      <aside class="rounded-xl bg-white p-6 shadow-soft">
-                        <h2 class="text-base font-semibold">Product Docs</h2>
-                        <button
-                          type="button"
-                          class="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg border-2 border-dashed border-black/15 px-4 py-8 text-sm font-medium text-ink/50 hover:bg-mist hover:text-ink/70 transition-colors"
-                          onClick={async () => {
-                            try {
-                              await addDemoDoc(current().id);
-                              refetch();
-                            } catch (e) {
-                              setError(
-                                e instanceof Error
-                                  ? e.message
-                                  : "Failed to add doc",
-                              );
-                            }
-                          }}
+                      <label class="text-sm md:col-span-2">
+                        <span class="font-medium text-ink/70">
+                          Business description
+                        </span>
+                        <textarea
+                          name="description"
+                          rows="5"
+                          class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm focus:border-ink/30 focus:outline-none"
                         >
-                          <Upload size={18} /> Add demo doc
-                        </button>
-                        <div class="mt-5 space-y-2">
-                          <For
-                            each={(
-                              dashboard()?.docs || []
-                            ).filter(
-                              (doc) => doc.businessId === current().id,
-                            )}
-                          >
-                            {(doc) => (
-                              <div class="flex items-center gap-3 rounded-lg bg-mist px-4 py-3 text-sm">
-                                <FileText size={16} class="text-ink/40" />
-                                <div class="min-w-0">
-                                  <div class="truncate font-medium text-ink">
-                                    {doc.filename}
-                                  </div>
-                                  <div class="text-xs text-ink/45">
-                                    {doc.status}
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </aside>
+                          {currentBusiness().description ?? ""}
+                        </textarea>
+                      </label>
+                      <label class="text-sm md:col-span-2">
+                        <span class="font-medium text-ink/70">
+                          Agent instructions
+                        </span>
+                        <textarea
+                          name="agentPrompt"
+                          rows="6"
+                          placeholder="Custom instructions for the AI agent, e.g. response style, deal-breakers, specific qualification criteria..."
+                          class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2.5 text-sm font-mono focus:border-ink/30 focus:outline-none"
+                        >
+                          {currentBusiness().agentPrompt ?? ""}
+                        </textarea>
+                      </label>
                     </div>
-                  )}
-                </Show>
+                    <button
+                      type="submit"
+                      class="mt-6 inline-flex items-center gap-2 rounded-lg bg-ink px-5 py-2.5 text-sm font-medium text-white hover:bg-ink/90 transition-colors"
+                    >
+                      <Save size={16} />{" "}
+                      {saving() ? "Saving..." : "Save Changes"}
+                    </button>
+                  </form>
+
+                  <aside class="rounded-xl bg-white p-6 shadow-soft">
+                    <h2 class="text-base font-semibold">Product Docs</h2>
+                    <label class="mt-4 flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-2 border-dashed border-black/15 px-4 py-8 text-sm font-medium text-ink/50 hover:bg-mist hover:text-ink/70 transition-colors">
+                      <Upload size={18} /> Upload file
+                      <input
+                        type="file"
+                        accept=".txt,.md,.pdf,.csv"
+                        class="hidden"
+                        onChange={async (e) => {
+                          const file = e.currentTarget.files?.[0];
+                          if (!file) return;
+                          try {
+                            setError(null);
+                            await uploadDoc(currentBusiness().id, file);
+                            refetch();
+                          } catch (err) {
+                            setError(
+                              err instanceof Error
+                                ? err.message
+                                : "Failed to upload doc",
+                            );
+                          }
+                        }}
+                      />
+                    </label>
+                    <div class="mt-5 space-y-2">
+                      <For
+                        each={(
+                          dashboard()?.docs || []
+                        ).filter(
+                          (doc) => doc.businessId === currentBusiness().id,
+                        )}
+                      >
+                        {(doc) => (
+                          <div class="flex items-center gap-3 rounded-lg bg-mist px-4 py-3 text-sm">
+                            <FileText size={16} class="text-ink/40" />
+                            <div class="min-w-0">
+                              <div class="truncate font-medium text-ink">
+                                {doc.filename}
+                              </div>
+                              <div class="text-xs text-ink/45">
+                                {doc.status}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </aside>
+                </div>
               </div>
             </Match>
 
@@ -1052,5 +1100,7 @@ export default function App() {
         </main>
       </div>
     </div>
+      </Show>
+    </Show>
   );
 }
