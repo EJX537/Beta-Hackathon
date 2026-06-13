@@ -1,0 +1,11 @@
+{
+  "servers": {
+    "butterbase": {
+      "type": "http",
+      "url": "https://api.butterbase.ai/mcp",
+      "headers": {
+        "Authorization": "Bearer bb_sk_4ccccc62dc4af5d42871971e2df01220b6444145"
+      }
+    }
+  }
+}

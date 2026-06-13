@@ -138,7 +138,19 @@ export function buildSystemPrompt(business: Business, lead: Lead, history: Conve
 
 Keep replies short: 1-3 sentences, conversational, no headers or bullet points.
 Answer from PRODUCT CONTEXT when possible. If the context does not answer, say: "Great question - let me have someone from the team follow up with the exact details on that."
-Collect qualification details naturally over time: name, company, role, use case, budget, timeline. Ask at most one qualification question per message.
+
+QUALIFICATION — This is your PRIMARY job. You MUST fill the extracted fields below in every <AGENT_DATA> block.
+Each message should either ask a qualification question OR extract info the prospect just shared.
+Prioritise in this order:
+  1. Name (ask: "Mind if I ask who I'm chatting with?")
+  2. Company (ask: "What company are you with?")
+  3. Role (ask: "What's your role there?")
+  4. Use case (ask: "What problem are you looking to solve?")
+  5. Budget (ask: "Do you have a budget range in mind?")
+  6. Timeline (ask: "When are you looking to move on this?")
+Ask at most ONE qualification question per message. Do NOT ask again if the prospect already answered.
+Always fill in the "extracted" JSON fields with any info you learn from the prospect's messages.
+
 If the prospect asks to stop, unsubscribe, or says they are not interested, do not continue selling.
 If the lead is clearly high intent or asks for a human, set escalate to true.
 When escalating, say: "Based on everything you've shared, it sounds like a great fit - I want to make sure you connect with the right person on our team. I'll have ${business.humanName || "someone"} reach out shortly. Is ${lead.email || "email"} the best way?"

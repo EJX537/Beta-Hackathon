@@ -7,8 +7,10 @@ import { sendPhotonMessage } from "./photon";
 import { clearDebugEvents, debugLog, getDebugEvents, maskPhone } from "./debugLog";
 import { getSpectrumStatus } from "./spectrumClient";
 import { startSpectrumListener } from "./spectrumListener";
-import { addSSEClient, removeSSEClient, shutdown as realtimeShutdown } from "./realtime";
+import { addSSEClient, notifyClients, removeSSEClient, shutdown as realtimeShutdown } from "./realtime";
 import { authGuard, handleSignup, handleLogin, handleLogout, handleVerifyEmail } from "./auth";
+import { readFileSync, existsSync } from "fs";
+import { join, resolve } from "path";
 
 const port = Number(Bun.env.PORT || 3100);
 const hostname = Bun.env.HOST || "127.0.0.1";
@@ -401,7 +403,7 @@ Bun.serve({
           body,
           platform: payload.platform || "sms",
           providerMessageId: eventId
-        }).catch((error) => {
+        }).then(() => notifyClients()).catch((error) => {
           debugLog("error", "webhook", "Webhook processing failed", {
             providerMessageId: eventId,
             error: error instanceof Error ? error.message : String(error)
@@ -462,6 +464,52 @@ Bun.serve({
       }
 
       return json(result);
+    }
+
+    // Serve static frontend in production
+    const distDir = resolve(import.meta.dir, "..", "dist");
+    const serveStatic = () => {
+      // Map URL path to file path
+      let filePath = url.pathname === "/" ? "/index.html" : url.pathname;
+      const fullPath = join(distDir, filePath);
+      
+      // Try exact path first, fall back to index.html (SPA routing)
+      const targetPath = existsSync(fullPath) ? fullPath : join(distDir, "index.html");
+      
+      if (existsSync(targetPath)) {
+        const ext = targetPath.split(".").pop()?.toLowerCase() || "";
+        const mimeTypes: Record<string, string> = {
+          html: "text/html",
+          js: "application/javascript",
+          css: "text/css",
+          json: "application/json",
+          png: "image/png",
+          jpg: "image/jpeg",
+          jpeg: "image/jpeg",
+          gif: "image/gif",
+          svg: "image/svg+xml",
+          ico: "image/x-icon",
+          webp: "image/webp",
+          woff: "font/woff",
+          woff2: "font/woff2",
+          ttf: "font/ttf",
+          map: "application/json",
+        };
+        const file = readFileSync(targetPath);
+        return new Response(file, {
+          headers: {
+            "Content-Type": mimeTypes[ext] || "application/octet-stream",
+            "Cache-Control": ext === "html" ? "no-cache" : "public, max-age=31536000, immutable",
+          },
+        });
+      }
+      
+      return json({ error: "Not found" }, { status: 404 });
+    };
+
+    // Check if dist exists to enable static serving
+    if (existsSync(distDir)) {
+      return serveStatic();
     }
 
     return json({ error: "Not found" }, { status: 404 });

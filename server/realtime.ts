@@ -103,6 +103,21 @@ export function getSSEClientCount(): number {
   return sseClients.size;
 }
 
+/** Directly push a change event to all connected dashboard clients.
+ *  This bypasses the Butterbase real-time round-trip for immediate updates. */
+export function notifyClients() {
+  const count = sseClients.size;
+  console.log(`[realtime] notifyClients: pushing change to ${count} connected client(s)`);
+  const payload = JSON.stringify({ type: "change", table: "manual", op: "UPDATE", record: {}, old_record: null, timestamp: new Date().toISOString() });
+  for (const client of sseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
 export function shutdown(): void {
   if (reconnectTimer) clearTimeout(reconnectTimer);
   if (ws) {

@@ -170,6 +170,50 @@ export default function App() {
     setAuthenticated(false);
   }
 
+  // Track eventSource ref for cleanup
+  let eventSourceRef: EventSource | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+  function connectSSE() {
+    if (eventSourceRef) {
+      eventSourceRef.close();
+      eventSourceRef = null;
+    }
+
+    const es = new EventSource("/api/events");
+    eventSourceRef = es;
+
+    es.addEventListener("connected", () => {
+      sseConnected[1](true);
+    });
+
+    es.addEventListener("message", (event) => {
+      try {
+        const msg: ButterbaseChangeEvent = JSON.parse(event.data);
+        if (msg.type !== "change") return;
+        refetch();
+      } catch {
+        // skip malformed messages
+      }
+    });
+
+    es.addEventListener("error", () => {
+      sseConnected[1](false);
+      // Auto-reconnect after 3 seconds
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        if (eventSourceRef === es) connectSSE();
+      }, 3000);
+    });
+  }
+
+  // Polling fallback: refresh every 5s regardless of SSE
+  function startPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(() => refetch(), 5000);
+  }
+
   onMount(() => {
     checkAuth().then((ok) => {
       setAuthenticated(ok);
@@ -181,32 +225,19 @@ export default function App() {
           .then((status) => setCalendarConfigured(status.configured))
           .catch(() => {});
 
-        // Connect to SSE for real-time push updates
-        const eventSource = new EventSource("/api/events");
-
-        eventSource.addEventListener("connected", () => {
-          sseConnected[1](true);
-        });
-
-        eventSource.addEventListener("message", (event) => {
-          try {
-            const msg: ButterbaseChangeEvent = JSON.parse(event.data);
-            if (msg.type !== "change") return;
-            refetch();
-          } catch {
-            // skip malformed messages
-          }
-        });
-
-        eventSource.addEventListener("error", () => {
-          sseConnected[1](false);
-        });
-
-        onCleanup(() => {
-          eventSource.close();
-        });
+        connectSSE();
+        startPolling();
       }
     });
+  });
+
+  onCleanup(() => {
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (pollTimer) clearInterval(pollTimer);
+    if (eventSourceRef) {
+      eventSourceRef.close();
+      eventSourceRef = null;
+    }
   });
 
 
@@ -323,14 +354,10 @@ export default function App() {
         </header>
 
         {/* Page content */}
-        <main class="flex flex-1 flex-col overflow-hidden">
-          <Show when={state.loading && !dashboard()}>
-            <div class="flex h-full items-center justify-center">
-              <div class="flex items-center gap-3 rounded-xl bg-white px-6 py-4 shadow-soft">
-                <RefreshCw size={18} class="animate-spin text-moss" />
-                <span class="text-sm text-ink/60">Loading dashboard...</span>
-              </div>
-            </div>
+        <main class="relative flex flex-1 flex-col overflow-hidden">
+          {/* Thin loading bar — overlays top, doesn't push content */}
+          <Show when={state.loading}>
+            <div class="absolute left-0 right-0 top-0 z-50 h-0.5 animate-pulse bg-moss" />
           </Show>
 
           <Switch>
@@ -906,12 +933,23 @@ export default function App() {
                         {(doc) => (
                           <div class="flex items-center gap-3 rounded-lg bg-mist px-4 py-3 text-sm">
                             <FileText size={16} class="text-ink/40" />
-                            <div class="min-w-0">
+                            <div class="min-w-0 flex-1">
                               <div class="truncate font-medium text-ink">
                                 {doc.filename}
                               </div>
-                              <div class="text-xs text-ink/45">
-                                {doc.status}
+                              <div class="flex items-center gap-1.5 text-xs text-ink/45">
+                                <Show when={doc.status === "processing"}>
+                                  <RefreshCw size={10} class="animate-spin" />
+                                </Show>
+                                <Show when={doc.status === "error"}>
+                                  <span class="text-ember">error</span>
+                                </Show>
+                                <Show when={doc.status === "ready"}>
+                                  ready
+                                </Show>
+                                <Show when={!["ready","processing","error"].includes(doc.status)}>
+                                  {doc.status}
+                                </Show>
                               </div>
                             </div>
                           </div>

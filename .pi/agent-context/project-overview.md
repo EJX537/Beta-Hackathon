@@ -1,248 +1,260 @@
 # Project Overview: TextRep
 
-> **Hackathon:** Beta Super Hackathon — Agent Native Company  
-> **Track:** Autonomous GTM & Operations + MVP Speed-Run  
-> **Date:** June 13, 2026  
-> **Prize Targets:** Audience Favorite · Best Use of Photon · Best Use of Butterbase
+> Generated: 2026-06-13
+> Purpose: Comprehensive project understanding for AI agents working on this codebase
 
 ---
 
-## What It Is
+## 1. What Is This Project?
 
-**TextRep** is an AI-powered sales agent that lives on a dedicated iMessage/SMS phone number. It autonomously responds to, qualifies, and escalates B2B sales leads via text message — replacing the need for a human SDR (Sales Development Representative).
+**TextRep** is an **AI-powered B2B sales agent** that lives on a dedicated iMessage/SMS phone number. It autonomously responds to, qualifies (using BANT methodology: Budget, Authority, Need, Timeline), and escalates leads via text message — replacing the need for a human SDR (Sales Development Representative).
 
-The agent responds in under 3 seconds, 24/7, using RAG over company product docs, captures structured lead data (BANT framework), handles objections, books meetings, and alerts the business owner via Slack when a lead is hot.
+It was **built for the Beta Super Hackathon 2026** (Track: Autonomous GTM & Operations).
+
+**Prize Targets:** Audience Favorite · Best Use of Photon · Best Use of Butterbase
+
+### Key Capabilities
+- Responds to inbound prospects **in under 3 seconds, 24/7**
+- **Knows the product** via RAG over uploaded company docs
+- **Qualifies leads** using a structured BANT-style funnel
+- **Handles objections** using pre-loaded scripts
+- **Captures lead data** (name, email, company, budget, timeline)
+- **Books meetings** or escalates to a human when the lead is hot
+- **Follows up automatically** if a conversation goes cold
+- Slack alerts for hot leads (score ≥ 70)
 
 ---
 
-## Project Structure
+## 2. Tech Stack
+
+| Layer | Technology | Details |
+|-------|-----------|---------|
+| **Backend runtime** | **Bun** (v1.3+) | TypeScript-first, fast startup, serves on port 3100 |
+| **Frontend framework** | **SolidJS** + TypeScript | Vite dev server on port 5173 |
+| **Styling** | **Tailwind CSS v3** | Custom theme (ink, moss, ember, mist, skyglass colors) |
+| **AI / LLM** | **MiniMax M3** via **Butterbase Gateway** | OpenAI-compatible endpoint, 1M context window |
+| **RAG** | **Butterbase MCP + Gateway** | Document ingestion + query for product context |
+| **Database** | **Butterbase DB** (Postgres) | With in-memory fallback for local dev |
+| **Messaging** | **Photon Spectrum** (iMessage) + **Photon REST** (SMS fallback) | |
+| **Alerts** | Slack webhooks | For hot lead escalation |
+| **Testing** | Vitest | Configuration: `vitest.config.ts` |
+| **Type checking** | TypeScript v5.9 | `tsc --noEmit` |
+| **Build tool** | Vite v7 | `vite build` for frontend |
+| **Package manager** | Bun | `bun.lock` lockfile |
+
+### Key Dependencies (from `package.json`)
+- `solid-js` ^1.9.10 — Frontend UI
+- `lucide-solid` ^0.468.0 — Icons
+- `concurrently` ^9.2.1 — Running API + web dev servers together
+- `googleapis` ^173.0.0 — Google Calendar API (meeting booking)
+- `jsonwebtoken` ^9.0.3 — JWT auth
+- `spectrum-ts` ^4.2.0 — Photon Spectrum client
+- `vite-plugin-solid` ^2.11.8 — SolidJS Vite integration
+
+---
+
+## 3. Deployment Config
+
+### ❌ No existing deployment config found
+
+- **No Dockerfile** exists anywhere in the project
+- **No CI/CD pipeline** — no GitHub Actions workflows, no `.github/workflows/`
+- **No Vercel/Netlify/Cloudflare/Railway/Render config files** — no `vercel.json`, `netlify.toml`, `fly.toml`, `render.yaml`, `Dockerfile`, `docker-compose.yml`
+- **No deploy scripts** in `scripts/` (directory is empty)
+- **No `Procfile`** or serverless adapter config
+
+### Deployment Intention (from docs/plan.md)
+The design document specifies:
+- **Frontend** → Vercel (free tier)
+- **Backend** → Railway or Render (free tier)
+- But **no actual config has been created** — this is still TODO
+
+### .rocketride/ directory
+Contains RocketRide pipeline builder docs and a large `services-catalog.json`. This is a framework/tool for building AI pipelines, but it's not currently wired into the project. The `.gitignore` excludes `.rocketride/`.
+
+---
+
+## 4. Project Structure
 
 ```
-Beta-Hackathon/
-├── .env.example              # Required environment variables (API keys, config)
-├── .gitignore
-├── README.md                 # Setup & run instructions
-├── package.json              # Bun project config (name: "textrep")
-├── bun.lock
-├── tsconfig.json             # TypeScript config (ES2022, SolidJS JSX)
-├── vite.config.ts            # Vite build config with SolidJS plugin + API proxy
-├── tailwind.config.ts        # Tailwind config (custom palette: ink, mist, moss, ember, skyglass)
-├── postcss.config.cjs        # PostCSS (Tailwind + Autoprefixer)
-├── index.html                # SPA entrypoint
-├── butterbase.schema.json    # Declarative Butterbase DB schema (4 tables)
-├── docs/
-│   └── plan.md               # Full design document (architecture, schema, prompts, demo runbook)
-├── public/                   # Static assets
-├── dist/                     # Build output
-├── node_modules/
-├── server/                   # Bun API backend (TypeScript)
-│   ├── index.ts              # HTTP server (Bun.serve), all REST + webhook routes
-│   ├── types.ts              # TypeScript types (Business, Lead, ConversationMessage, etc.)
-│   ├── store.ts              # In-memory data store (for local dev / fallback)
-│   ├── butterbaseStore.ts    # Butterbase DB-backed store adapter (production)
-│   ├── dataStore.ts          # Store adapter pattern — auto-switches between memory & Butterbase
-│   ├── agent.ts              # Core agent logic: inbound processing, scoring, follow-ups, Slack alerts
-│   ├── butterbase.ts         # Butterbase AI/RAG adapter (LLM calls, RAG queries, doc ingestion)
-│   ├── scoring.ts            # Lead scoring engine (BANT field points, status thresholds)
-│   ├── photon.ts             # Photon SMS/iMessage outbound sender (with Spectrum fallback)
-│   ├── spectrumClient.ts     # Spectrum iMessage client (connection, status, outbound send)
-│   ├── spectrumListener.ts   # Spectrum listener for inbound iMessages
-│   ├── phone.ts              # Phone number normalization & comparison utilities
-│   ├── debugLog.ts           # Structured debug event logger (ring buffer, 200 events)
-│   └── env.ts                # Env loader (loads .env file into Bun.env)
-├── src/                      # SolidJS frontend dashboard
-│   ├── main.tsx              # App entrypoint
-│   ├── App.tsx               # Main dashboard component (pipeline, settings, debug views)
-│   ├── styles.css            # Tailwind directives + base styles
+textrep/
+├── README.md                      # Project overview + quick start
+├── AGENTS.md                      # RocketRide instructions for AI agents
+├── package.json                   # Dependencies, scripts (dev, build, test)
+├── bun.lock                       # Bun lockfile
+├── tsconfig.json                  # TypeScript config (ES2022, SolidJS JSX)
+├── vite.config.ts                 # Vite config (port 5173, proxy /api -> :3100)
+├── vitest.config.ts               # Vitest config (Node env, test files in server/)
+├── tailwind.config.ts             # Tailwind theme (custom colors, shadows)
+├── postcss.config.cjs             # PostCSS: Tailwind + Autoprefixer
+├── index.html                     # SPA entry point for the dashboard
+├── .env.example                   # Required environment variables
+├── .gitignore                     # Ignores node_modules, dist, .env, .rocketride
+├── butterbase.schema.json         # Declarative Butterbase DB schema (4 tables)
+│
+├── server/                        # Bun API backend
+│   ├── index.ts                   # HTTP routes (Bun.serve), CORS, webhook handler, API endpoints
+│   ├── agent.ts                   # Core message processing pipeline
+│   ├── butterbase.ts              # LLM calls + RAG via Butterbase Gateway + MCP
+│   ├── butterbaseStore.ts         # Butterbase DB persistence layer (REST CRUD)
+│   ├── dataStore.ts               # Store adapter pattern (auto-switches between memory & Butterbase)
+│   ├── store.ts                   # In-memory data store (local dev fallback)
+│   ├── scoring.ts                 # BANT-based lead scoring engine
+│   ├── photon.ts                  # Photon REST messaging (SMS fallback)
+│   ├── spectrumClient.ts          # Photon Spectrum (iMessage) client
+│   ├── spectrumListener.ts        # Inbound iMessage listener
+│   ├── auth.ts                    # Butterbase authentication helpers
+│   ├── calendar.ts                # Google Calendar integration (meeting booking)
+│   ├── realtime.ts                # Butterbase Realtime WebSocket subscriptions
+│   ├── phone.ts                   # Phone number utilities
+│   ├── env.ts                     # Environment variable setup
+│   ├── debugLog.ts                # Debug event ring buffer
+│   ├── types.ts                   # Shared backend types (Business, Lead, etc.)
+│   ├── test-setup.ts              # Vitest setup
+│   ├── *.test.ts                  # Test files (agent, butterbase, dataStore, scoring, debugLog)
+│   └── *.spec.ts                  # Spec files
+│
+├── src/                           # SolidJS frontend dashboard
+│   ├── main.tsx                   # Entry point
+│   ├── App.tsx                    # Main dashboard (pipeline view + lead detail)
+│   ├── styles.css                 # Tailwind imports + custom fonts
+│   ├── styles/                    # Additional styles
 │   ├── lib/
-│   │   ├── api.ts            # API client functions (getState, sendReply, etc.)
-│   │   └── types.ts          # Frontend TypeScript types (mirrors server types)
+│   │   ├── api.ts                 # API client (fetch wrapper)
+│   │   └── types.ts               # Frontend types
 │   └── components/
-│       ├── Conversation.tsx  # Conversation thread component (chat UI)
-│       ├── LeadCard.tsx      # Lead pipeline card component
-│       └── Metric.tsx        # Summary metric card component
+│       ├── Conversation.tsx       # Message thread view
+│       └── LeadCard.tsx           # Lead card in pipeline columns
+│
+├── docs/
+│   └── plan.md                    # Full design document (architecture, schema, prompts, demo runbook)
+│
+├── public/                        # Static assets (currently empty)
+│
+├── scripts/                       # Scripts directory (currently empty)
+│
+├── .vscode/
+│   └── mcp.json                  # VS Code MCP config for Butterbase
+│
+├── .github/
+│   └── copilot-instructions.md   # GitHub Copilot instructions (RocketRide)
+│
+├── .pi/
+│   └── agent-context/            # Agent-generated context files
+│       ├── project-overview.md   # This file
+│       ├── audit.md              # Code audit findings
+│       └── research-butterbase-realtime.md  # Butterbase realtime research
+│
+├── .rocketride/                   # RocketRide AI pipeline builder (excluded from git)
+│   ├── docs/                     # RocketRide documentation
+│   ├── schema/                   # Schema files
+│   └── services-catalog.json     # Catalog of RocketRide services
+│
+├── node_modules/                  # Dependencies (gitignored)
+├── dist/                         # Build output (gitignored)
+└── service-account-key.json      # Google service account key (gitignored)
 ```
 
 ---
 
-## Technology Stack
+## 5. Architecture in Brief
 
-| Layer | Technology | Purpose |
-|---|---|---|
-| **Messaging** | Photon Spectrum | iMessage + SMS — no telco complexity |
-| **Backend** | Bun + TypeScript | Single runtime, fast iteration |
-| **LLM** | Claude (claude-sonnet-4-6) via Butterbase Gateway | Best instruction-following |
-| **Database** | Butterbase DB (Postgres) | Real-time sync, built-in auth, zero DevOps |
-| **RAG** | Butterbase RAG | Document ingestion + semantic search over product docs |
-| **Frontend** | SolidJS + Tailwind | Fast, reactive dashboard |
-| **Alerts** | Slack Webhooks | Real-time push for hot leads |
-| **Build** | Vite + TypeScript + Bun | Modern build pipeline |
-
----
-
-## Architecture Overview
-
+### Data Flow
 ```
-Prospect (iMessage/SMS)
-        │
-        ▼
-Photon / Spectrum ──POST /webhook/inbound──► TextRep Backend (Bun)
-                                                    │
-                               ┌────────────────────┼────────────────────┐
-                               │                    │                    │
-                               ▼                    ▼                    ▼
-                        Butterbase DB        Butterbase Gateway    Slack Webhook
-                        (leads, convos,      (Claude LLM + RAG)    (hot lead alerts)
-                         businesses, docs)
-                               │
-                               ▼
-                        Dashboard (SolidJS + Tailwind)
-                        - Lead pipeline (Kanban)
-                        - Conversation viewer
-                        - Settings (business profile, doc upload)
-                        - Debug console
+Prospect texts number (iMessage/SMS)
+  → Photon Spectrum receives it
+  → Photon sends webhook POST to TextRep backend
+  → TextRep processes: load history → query RAG → build prompt → call LLM
+  → Parse response → update lead score → save conversation
+  → Send reply back via Photon
+  → Trigger Slack alert if lead is "hot" (score ≥ 70)
 ```
 
----
+### Dual-Store Pattern
+- `dataStore.ts` tries **Butterbase DB** first (via `butterbaseStore.ts`)
+- Falls back to **in-memory store** (`store.ts`) if Butterbase is unavailable
+- Once in memory mode, restart required to retry Butterbase
 
-## Key Workflows
+### Agent Output Structure
+The LLM emits a `<AGENT_DATA>` JSON block at the end of every response. This is parsed server-side and stripped before the reply reaches the prospect. It drives:
+- Lead scoring (BANT field points)
+- Escalation decisions
+- Entity extraction (name, email, company, budget, timeline)
 
-### 1. Inbound Message Processing
-1. Photon/Spectrum receives a text from a prospect
-2. Webhook POST to `server/index.ts` → `/webhook/inbound`
-3. Message verified by HMAC signature
-4. Business matched by destination phone number
-5. Lead upserted (found by business + phone number)
-6. Message saved to conversation history
-7. RAG query retrieves relevant product context
-8. System prompt built with business profile, history, and RAG context
-9. LLM called via Butterbase Gateway (or local fallback)
-10. Response parsed — reply text extracted, structured data extracted from `<AGENT_DATA>` block
-11. Lead score updated (BANT fields: name +10, email +15, company +10, use case +15, budget +20, timeline +20/10)
-12. Assistant reply saved and sent back via Photon/Spectrum
-13. If score ≥ threshold or user asks for human → Slack alert fired
-14. If conversation goes cold → follow-up scheduled (30 min)
+### LLM Configuration
+- **Default model:** `minimax/minimax-m3` (1M context window)
+- **Endpoint:** `https://api.butterbase.ai/v1/{app_id}/chat/completions` (app-scoped)
+- **Fallback:** `https://api.butterbase.ai/v1/chat/completions` (gateway mode, no app_id)
+- **Local fallback:** Rule-based `localAgentResponse()` when no API key is configured
 
-### 2. Lead Scoring
-| Signal | Points |
-|---|---|
-| Name captured | +10 |
-| Email captured | +15 |
-| Company captured | +10 |
-| Role captured | +5 |
-| Use case described | +15 |
-| Budget range given | +20 |
-| Timeline < 3 months | +20 |
-| Timeline 3-12 months | +10 |
+### Database Schema (4 tables)
+1. **businesses** — One per customer (name, phone_number, owner_email, settings)
+2. **leads** — One per prospect per business (phone_number, captured fields, score, status)
+3. **conversations** — Message history (lead_id, role, content, timestamp)
+4. **docs** — Uploaded RAG document metadata (business_id, filename, rag_doc_id)
 
-Score → Status mapping: 0=new, 1-39=qualifying, 40-69=warm, 70-100=hot
-
-### 3. Follow-Up Scheduler
-- Runs every 5 minutes (`setInterval` in `server/index.ts`)
-- Checks for leads with `followUpSent=false`, `followUpAt` in the past, status `qualifying` or `warm`
-- Sends re-engagement message via Photon
+### Lead Statuses & Scoring
+- Statuses: `new` → `qualifying` → `meeting_booked` → `converted` → `dead`
+- Score 0–100 based on captured BANT fields (budget +20, email +15, etc.)
+- Hot = score ≥ 70 → Slack alert fires
 
 ---
 
-## Data Model (4 Tables)
+## 6. Butterbase References
 
-### `businesses`
-Each business using TextRep. Has a dedicated phone number, agent name, Slack/Calednly config, lead score threshold.
+Butterbase is deeply integrated throughout the project:
 
-### `leads`
-One row per prospect per business. Tracks phone, captured fields (name, email, company, role, use_case, budget, timeline), score, status, escalation state, follow-up scheduling.
+### What it provides
+1. **Database** — Postgres-based, schema defined in `butterbase.schema.json`
+2. **AI Gateway** — OpenAI-compatible chat completions endpoint
+3. **RAG** — Document ingestion and semantic search
+4. **MCP tools** — Schema management, data operations, realtime config
+5. **Auth** — End-user JWT auth and API key auth
+6. **Realtime** — WebSocket subscriptions for live dashboard updates
 
-### `conversations`
-Every message in every thread — role (user/assistant), content, timestamps. Indexed on lead_id + timestamp.
+### Key files using Butterbase
+- `server/butterbase.ts` — AI/RAG adapter (LLM calls, RAG queries, doc ingestion)
+- `server/butterbaseStore.ts` — Database CRUD adapter (REST against Butterbase tables)
+- `server/dataStore.ts` — Store abstraction layer with Butterbase → memory fallback
+- `server/auth.ts` — Authentication helpers against Butterbase
+- `server/realtime.ts` — WebSocket realtime subscriptions
+- `butterbase.schema.json` — Declarative schema definition
+- `src/lib/types.ts`, `src/App.tsx` — Frontend Butterbase connection status display
+- `.vscode/mcp.json` — VS Code MCP server config pointing to `https://api.butterbase.ai/mcp`
 
-### `docs`
-Metadata for ingested product docs. Tracks filename, file type, RAG doc ID, processing status.
+### Butterbase App
+- **App ID:** `app_zi65sn0a4kmb`
+- **Name:** `textrep-hackathon`
+- **API URL:** `https://api.butterbase.ai/v1/app_zi65sn0a4kmb`
+- **App URL:** `https://textrep-hackathon.butterbase.dev`
+- **MCP URL:** `https://api.butterbase.ai/mcp`
+- **Realtime URL:** `wss://api.butterbase.ai/v1/{app_id}/realtime`
 
----
-
-## Frontend Dashboard
-
-**Single-page app** with three views:
-
-| View | Purpose |
-|---|---|
-| **Pipeline** | Kanban board of leads by status (new→qualifying→warm→hot→converted→dead). Select a lead to see conversation thread + profile panel. Convert/Archive buttons. |
-| **Settings** | Edit business profile (name, phone, agent name, Slack URL, Calendly, description). Upload product docs for RAG. |
-| **Debug** | Live diagnostics (Spectrum status, Photon config, Butterbase status, store mode). Debug event log with expandable details. |
-
-Auto-refreshes every 4 seconds.
-
----
-
-## Key Design Decisions
-
-1. **Dual-store architecture** (`dataStore.ts`): The app auto-detects if Butterbase credentials are present. If yes, it uses the Butterbase-backed store; if not (or on Butterbase failure), it falls back to the in-memory demo store. The API boundaries are identical, so the dashboard works either way.
-
-2. **Local agent fallback**: If `BUTTERBASE_API_KEY` is not set, the agent uses a rule-based `localAgentResponse()` that does basic intent detection and qualification questions. This lets the full demo run without any external dependencies.
-
-3. **Structured agent output**: The LLM emits a `<AGENT_DATA>` JSON block at the end of every response. This is parsed server-side and stripped before the reply reaches the prospect. It drives lead scoring, escalation decisions, and field extraction.
-
-4. **Photon/Spectrum dual path**: Outbound messages try Spectrum first (iMessage), fall back to Photon REST API (SMS), with a dry-run mode for local testing.
-
-5. **HMAC webhook verification**: Inbound Photon webhooks are verified using SHA-256 HMAC before processing.
+### Hardcoded values to note
+- `server/realtime.ts` line 5 has the app ID hardcoded as fallback
+- `server/butterbase.ts` has several hardcoded URLs and defaults
+- The app has already been provisioned and is in "ready" status
 
 ---
 
-## Server Routes
+## 7. Key Design Decisions
 
-### Webhook
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/webhook/inbound` | Receive inbound messages from Photon |
-
-### API
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/api/state` | Full dashboard state dump |
-| GET | `/api/debug/diagnostics` | Configuration status & likely issues |
-| GET | `/api/debug/events` | Recent debug events (ring buffer) |
-| DELETE | `/api/debug/events` | Clear debug log |
-| POST | `/api/businesses` | Create business |
-| GET/PATCH | `/api/businesses/:id` | Read/update business |
-| GET | `/api/businesses/:id/leads` | List leads for business |
-| GET | `/api/businesses/:id/stats` | Aggregate stats |
-| GET/PATCH | `/api/leads/:id` | Read/update lead |
-| GET | `/api/leads/:id/conversation` | Get conversation thread |
-| POST | `/api/leads/:id/conversation` | Send manual reply |
-| GET/POST | `/api/businesses/:id/docs` | List/add documents |
-| DELETE | `/api/docs/:id` | Delete document |
-| POST | `/api/follow-ups/run` | Trigger follow-up check |
-| GET | `/health` | Health check |
+1. **Dual-store architecture**: Butterbase DB for production, in-memory for local dev without credentials
+2. **Local agent fallback**: Rule-based responses when no API key is configured — lets full demo run offline
+3. **Structured agent output**: LLM emits `<AGENT_DATA>` JSON block parsed server-side — drives scoring and extraction
+4. **Rate limiting**: 5 messages per 60s per phone number — prevents runaway costs
+5. **Follow-up scheduler**: Checks every 5 minutes for stale conversations needing re-engagement
+6. **Photon dry-run mode**: `PHOTON_DRY_RUN=true` logs replies instead of sending — safe for testing
 
 ---
 
-## Environment Variables
+## 8. Next Steps / TODO (from docs)
 
-| Variable | Purpose |
-|---|---|
-| `BUTTERBASE_API_KEY` | Butterbase API key (LLM + RAG) |
-| `BUTTERBASE_APP_ID` | Butterbase app ID (currently `app_zi65sn0a4kmb`) |
-| `BUTTERBASE_MODEL` | LLM model (default: `claude-sonnet-4-6`) |
-| `PHOTON_API_KEY` | Photon API key (alt auth) |
-| `PHOTON_PROJECT_ID` / `PHOTON_PROJECT_SECRET` | Photon project credentials |
-| `PHOTON_WEBHOOK_SECRET` | For HMAC verification |
-| `PHOTON_DRY_RUN` | `true` to log instead of send |
-| `SPECTRUM_LISTEN` | Enable Spectrum listener |
-| `SLACK_WEBHOOK_URL` | For hot lead alerts |
-| `PUBLIC_APP_URL` | Dashboard base URL |
-| `PORT` / `HOST` | Server bind config (default: 3100 / 127.0.0.1) |
-
----
-
-## Running Locally
-
-```bash
-bun install
-cp .env.example .env
-# Fill in optional API keys (runs in dry-run mode without them)
-bun run dev:all    # Starts API server + Vite dashboard concurrently
-```
-
-- Dashboard: http://localhost:5173
-- API: http://localhost:3100
-- Demo webhook: `curl -X POST http://localhost:3100/webhook/inbound -H 'Content-Type: application/json' -d '{"id":"demo-1","from":"+15554440000","to":"+15550101010","body":"Hi, I run sales at Acme and want to automate lead follow-up","platform":"sms"}'`
+1. Apply Butterbase schema via MCP (`dry_run_schema` → `apply_schema`)
+2. Seed demo data (CloudSync business + leads)
+3. Create RAG collection and ingest product docs
+4. Deploy frontend to Vercel
+5. Deploy backend to Railway/Render
+6. Register Photon number and set webhook
+7. Create deployment configs (Dockerfile, CI/CD, platform configs)
+8. Make real-time dashboard subscriptions work with Butterbase Realtime

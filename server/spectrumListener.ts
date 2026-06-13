@@ -1,6 +1,7 @@
 import type { Message, Space } from "spectrum-ts";
 import { processInboundMessage } from "./agent";
 import { debugLog } from "./debugLog";
+import { notifyClients } from "./realtime";
 import { getSpectrumApp, getSpectrumCredentials, markSpectrumError, markSpectrumEvent, markSpectrumListening } from "./spectrumClient";
 
 let started = false;
@@ -69,6 +70,8 @@ async function handleSpectrumMessage(space: Space, message: Message) {
         await message.reply(replyBody);
       }
     });
+    // Push update to dashboard immediately instead of waiting for Butterbase real-time
+    notifyClients();
   });
 }
 
