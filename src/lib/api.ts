@@ -48,6 +48,26 @@ export async function clearDebugEvents() {
   }
 }
 
+export async function createBusiness(data: Record<string, unknown>): Promise<Business> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch("/api/businesses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: "Failed to create business" }));
+      throw new Error(err.error || `HTTP ${res.status}`);
+    }
+    return (await res.json()).business;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function updateBusiness(id: string, patch: Partial<Business>) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);

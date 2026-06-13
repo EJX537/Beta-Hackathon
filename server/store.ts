@@ -5,22 +5,7 @@ import type { Business, ConversationMessage, DashboardState, Lead, ProductDoc } 
 const now = () => new Date().toISOString();
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 
-const demoBusiness: Business = {
-  id: "biz_demo",
-  name: "CloudSync",
-  description: "B2B file sync for engineering teams that need secure repo-adjacent collaboration and audit trails.",
-  phoneNumber: "+15550101010",
-  ownerEmail: "founder@cloudsync.example",
-  slackWebhookUrl: Bun.env.SLACK_WEBHOOK_URL || undefined,
-  leadScoreThreshold: 70,
-  calendlyUrl: "https://calendly.com/cloudsync/demo",
-  humanName: "Maya",
-  agentName: "Alex",
-  createdAt: now(),
-  updatedAt: now()
-};
-
-const businesses = new Map<string, Business>([[demoBusiness.id, demoBusiness]]);
+const businesses = new Map<string, Business>();
 const leads = new Map<string, Lead>();
 const conversations = new Map<string, ConversationMessage>();
 const docs = new Map<string, ProductDoc>();
