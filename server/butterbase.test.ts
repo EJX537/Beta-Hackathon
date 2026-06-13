@@ -84,27 +84,20 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("Acme Corp");
   });
 
-  it("includes AGENT_DATA block template in the prompt", () => {
+  it("includes submit_lead_data instruction in the prompt", () => {
     const business = makeBusiness();
     const lead = makeLead();
     const prompt = buildSystemPrompt(business, lead, [], "", "Hello");
-    expect(prompt).toContain("<AGENT_DATA>");
-    expect(prompt).toContain("</AGENT_DATA>");
+    expect(prompt).toContain("submit_lead_data");
+    expect(prompt).toContain("qualification");
   });
 
-  it("includes escalation instruction", () => {
+  it("includes escalation instruction for human name", () => {
     const business = makeBusiness({ humanName: "Sarah" });
     const lead = makeLead({ email: "test@test.com" });
     const prompt = buildSystemPrompt(business, lead, [], "", "I need to speak to a human");
     expect(prompt).toContain("Sarah");
     expect(prompt).toContain("escalate");
-  });
-
-  it("includes Calendly link when available", () => {
-    const business = makeBusiness({ calendlyUrl: "https://calendly.com/test" });
-    const lead = makeLead();
-    const prompt = buildSystemPrompt(business, lead, [], "", "Book a meeting");
-    expect(prompt).toContain("calendly.com/test");
   });
 
   it("handles empty history gracefully", () => {
@@ -132,11 +125,11 @@ describe("buildSystemPrompt", () => {
 });
 
 describe("queryProductContext (local fallback)", () => {
-  it("returns CloudSync context for matching business name", async () => {
-    const business = makeBusiness({ name: "CloudSync" });
+  it("returns business description for matching business", async () => {
+    const business = makeBusiness({ name: "CloudSync", description: "B2B file sync platform for engineering teams." });
     const context = await queryProductContext(business, "file sync");
-    expect(context).toContain("CloudSync");
     expect(context).toContain("B2B");
+    expect(context).toContain("engineering");
   });
 
   it("returns description for non-CloudSync businesses", async () => {

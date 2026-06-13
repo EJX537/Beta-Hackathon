@@ -1,5 +1,5 @@
 import "./env";
-import type { Business, ConversationMessage, Lead } from "./types";
+import type { Business, ConversationMessage, Lead, AgentData, ExtractedLeadFields } from "./types";
 
 const apiKey = () => Bun.env.BUTTERBASE_API_KEY;
 const appId = () => Bun.env.BUTTERBASE_APP_ID;
@@ -129,39 +129,89 @@ export async function ingestProductDoc(
   return { ragDocId: data.documentId || data.document_id, status };
 }
 
+// ── Tool schema for structured lead data extraction ──
+const SUBMIT_LEAD_TOOL = {
+  type: "function" as const,
+  function: {
+    name: "submit_lead_data",
+    description: "Submit extracted lead qualification fields and conversation metadata. Call this on EVERY response with whatever info you have.",
+    parameters: {
+      type: "object",
+      properties: {
+        extracted: {
+          type: "object",
+          description: "BANT qualification fields extracted from the conversation so far. Fill in any that the prospect has shared.",
+          properties: {
+            name: { type: "string", description: "Prospect's full name" },
+            email: { type: "string", description: "Prospect's email address" },
+            company: { type: "string", description: "Company name" },
+            role: { type: "string", description: "Job title or role" },
+            use_case: { type: "string", description: "Use case or problem they're solving" },
+            budget: { type: "string", description: "Budget range" },
+            timeline: { type: "string", description: "Purchase timeline" },
+          },
+        },
+        book_meeting: {
+          type: "object",
+          description: "Meeting booking details — only set when the prospect explicitly asks to book and provides a date/time",
+          properties: {
+            startTime: { type: "string", description: "RFC 3339 start time" },
+            endTime: { type: "string", description: "RFC 3339 end time" },
+            timeZone: { type: "string", description: "IANA time zone, e.g. America/New_York" },
+            attendeeEmail: { type: "string", description: "Prospect's email for the invite" },
+          },
+        },
+        status: {
+          type: "string",
+          enum: ["new", "qualifying", "warm", "hot", "converted", "dead", "meeting_booked"],
+          description: "Lead status — set to hot if prospect is high intent, dead if they say not interested",
+        },
+        escalate: { type: "boolean", description: "Set to true if the prospect wants to talk to a human" },
+        follow_up_needed: { type: "boolean", description: "Set to true if a follow-up reminder should be scheduled" },
+        summary: { type: "string", description: "Brief internal note about this turn (what happened, what's next)" },
+      },
+      required: ["extracted", "status", "escalate", "follow_up_needed", "summary"],
+    },
+  },
+};
+
+// ── System prompt builder ──
 export function buildSystemPrompt(business: Business, lead: Lead, history: ConversationMessage[], ragContext: string, userMessage: string) {
   const historyText = history
     .map((message) => `${message.role === "user" ? "Prospect" : business.agentName}: ${message.content}`)
     .join("\n");
+
+  const missingFields: string[] = [];
+  if (!lead.name) missingFields.push("name");
+  if (!lead.company) missingFields.push("company");
+  if (!lead.role) missingFields.push("role");
+  if (!lead.useCase) missingFields.push("use case");
+  if (!lead.budget) missingFields.push("budget");
+  if (!lead.timeline) missingFields.push("timeline");
 
   return `You are ${business.agentName}, a sales assistant for ${business.name}. You communicate exclusively by iMessage/SMS.
 
 Keep replies short: 1-3 sentences, conversational, no headers or bullet points.
 Answer from PRODUCT CONTEXT when possible. If the context does not answer, say: "Great question - let me have someone from the team follow up with the exact details on that."
 
-QUALIFICATION — This is your PRIMARY job. You MUST fill the extracted fields below in every <AGENT_DATA> block.
-Each message should either ask a qualification question OR extract info the prospect just shared.
-Prioritise in this order:
-  1. Name (ask: "Mind if I ask who I'm chatting with?")
-  2. Company (ask: "What company are you with?")
-  3. Role (ask: "What's your role there?")
-  4. Use case (ask: "What problem are you looking to solve?")
-  5. Budget (ask: "Do you have a budget range in mind?")
-  6. Timeline (ask: "When are you looking to move on this?")
-Ask at most ONE qualification question per message. Do NOT ask again if the prospect already answered.
-Always fill in the "extracted" JSON fields with any info you learn from the prospect's messages.
+IMPORTANT: You MUST call the submit_lead_data function on EVERY response. This is how you save data to the lead profile.
+The function call is invisible to the prospect — only your text reply is shown.
+Fill in any qualification fields the prospect has shared. If they say their name, set extracted.name. If they mention a company, set extracted.company. Etc.
+
+Your PRIMARY job is to qualify the lead. Collect these fields in order:
+  ${missingFields.length > 0 ? `Still needed: ${missingFields.join(", ")}` : "All fields collected!"}
+  1. Name
+  2. Company
+  3. Role
+  4. Use case
+  5. Budget
+  6. Timeline
+
+Ask at most ONE question per message. Never repeat a question already answered.
 
 If the prospect asks to stop, unsubscribe, or says they are not interested, do not continue selling.
 If the lead is clearly high intent or asks for a human, set escalate to true.
 When escalating, say: "Based on everything you've shared, it sounds like a great fit - I want to make sure you connect with the right person on our team. I'll have ${business.humanName || "someone"} reach out shortly. Is ${lead.email || "email"} the best way?"
-If the user asks to book a meeting and a Calendly URL is available, share this link: ${business.calendlyUrl || "No Calendly URL configured"}.
-
-Booking meetings:
-- If the prospect wants to book a meeting or demo, ask for their preferred date and time (and email if not already captured).
-- Use the book_meeting field in AGENT_DATA to specify the meeting details: startTime (RFC 3339), endTime (RFC 3339), timeZone (e.g. America/New_York), and attendeeEmail.
-- Always ask "what date and time works best for you?" before setting book_meeting.
-- When a meeting is booked, the system will create a Google Calendar event with a Google Meet link. Confirm booking and share the link.
-- If the prospect hasn't shared an email yet, ask for it to send the calendar invite.
 
 Objection handling:
 - Price concern: acknowledge it and explain teams usually justify the cost through faster response, fewer missed leads, or reduced manual coordination.
@@ -177,7 +227,7 @@ ${business.description}
 PRODUCT CONTEXT:
 ${ragContext || "No specific product docs available."}
 
-CURRENT LEAD:
+CURRENT LEAD DATA:
 ${JSON.stringify({
   name: lead.name,
   email: lead.email,
@@ -193,29 +243,126 @@ ${JSON.stringify({
 CONVERSATION HISTORY:
 ${historyText || "No previous messages."}
 
-USER MESSAGE:
+PROSPECT'S LATEST MESSAGE:
 ${userMessage}
 
-End every response with this machine-readable block. The user will not see it:
-<AGENT_DATA>
-{
-  "extracted": {
-    "name": null,
-    "email": null,
-    "company": null,
-    "role": null,
-    "use_case": null,
-    "budget": null,
-    "timeline": null
-  },
-  "book_meeting": null,
-  "status": "qualifying",
-  "escalate": false,
-  "follow_up_needed": true,
-  "summary": "Brief internal note about this turn"
+Write your reply to the prospect, then call submit_lead_data with ALL info you've learned so far.`;
 }
-</AGENT_DATA>`;
+
+const DEFAULT_MODEL = "minimax/minimax-m3";
+
+function activeModel() {
+  return Bun.env.BUTTERBASE_MODEL || DEFAULT_MODEL;
 }
+
+/** Call the LLM and return { reply, agentData }.
+ *  Uses function calling (submit_lead_data) for structured output.
+ *  Falls back to parsing AGENT_DATA from text if the model doesn't use tools. */
+export async function callAgent(systemPrompt: string): Promise<{ reply: string; agentData: AgentData }> {
+  if (!apiKey()) {
+    const raw = localAgentResponse(systemPrompt);
+    const parsed = parseAgentDataFromText(raw);
+    return { reply: parsed.reply, agentData: parsed.agentData };
+  }
+
+  const model = activeModel();
+  const app = appId();
+  const body = {
+    model,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: "Reply to the latest prospect message." }
+    ],
+    tools: [SUBMIT_LEAD_TOOL],
+    tool_choice: "auto" as const,
+    max_tokens: 500,
+  };
+
+  // Try app-scoped endpoint first
+  if (app) {
+    const result = await tryEndpoint(`https://api.butterbase.ai/v1/${app}/chat/completions`, body, model, systemPrompt);
+    if (result) return result;
+  }
+
+  // Fallback: gateway endpoint
+  const result = await tryEndpoint("https://api.butterbase.ai/v1/chat/completions", body, model, systemPrompt);
+  if (result) return result;
+
+  // Everything failed — use local fallback
+  console.warn("Butterbase AI unavailable; using local agent fallback.");
+  const raw = localAgentResponse(systemPrompt);
+  const parsed = parseAgentDataFromText(raw);
+  return { reply: parsed.reply, agentData: parsed.agentData };
+}
+
+async function tryEndpoint(
+  url: string,
+  body: Record<string, unknown>,
+  model: string,
+  systemPrompt: string,
+): Promise<{ reply: string; agentData: AgentData } | null> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: butterbaseHeaders(),
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.text().catch(() => "");
+    console.warn(`Butterbase chat failed (${url} ${response.status}): ${errorBody}`);
+    return null;
+  }
+
+  const data = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string | null; tool_calls?: Array<{ function?: { name?: string; arguments?: string } }> } }>;
+  };
+  const choice = data.choices?.[0]?.message;
+  if (!choice) return null;
+
+  const reply = choice.content || "";
+
+  // Check for function call
+  const toolCall = choice.tool_calls?.find((tc) => tc.function?.name === "submit_lead_data");
+  if (toolCall?.function?.arguments) {
+    try {
+      const parsed = JSON.parse(toolCall.function.arguments);
+      const agentData: AgentData = {
+        extracted: (parsed.extracted || {}) as ExtractedLeadFields,
+        status: parsed.status || "qualifying",
+        escalate: parsed.escalate ?? false,
+        follow_up_needed: parsed.follow_up_needed ?? true,
+        summary: parsed.summary || "",
+        book_meeting: parsed.book_meeting || undefined,
+      };
+      return { reply, agentData };
+    } catch (e) {
+      console.warn("Failed to parse submit_lead_data arguments", e);
+    }
+  }
+
+  // Fallback: parse AGENT_DATA from text
+  const parsed = parseAgentDataFromText(reply);
+  return { reply: parsed.reply, agentData: parsed.agentData };
+}
+
+/** Parse AGENT_DATA block from text response (fallback for models that don't use tools). */
+function parseAgentDataFromText(rawText: string): { reply: string; agentData: AgentData } {
+  const match = rawText.match(/<AGENT_DATA>([\s\S]*?)<\/AGENT_DATA>/);
+  let agentData: AgentData = { extracted: {}, status: "qualifying", escalate: false, follow_up_needed: true, summary: "" };
+
+  if (match) {
+    try {
+      agentData = JSON.parse(match[1].trim()) as AgentData;
+    } catch {
+      // ignore parse errors
+    }
+  }
+
+  const reply = rawText.replace(/<AGENT_DATA>[\s\S]*?<\/AGENT_DATA>/, "").trim();
+  return { reply: reply || "Thanks, I got that. What would be most helpful to know next?", agentData };
+}
+
+// ── Local agent fallback (no Butterbase AI) ──
 
 function promptSection(prompt: string, label: string) {
   const match = prompt.match(new RegExp(`${label}:\\n([\\s\\S]*?)(?:\\n\\n[A-Z][A-Z ]+:|$)`));
@@ -223,7 +370,7 @@ function promptSection(prompt: string, label: string) {
 }
 
 function parseCurrentLead(prompt: string) {
-  const raw = promptSection(prompt, "CURRENT LEAD");
+  const raw = promptSection(prompt, "CURRENT LEAD DATA");
   try {
     return JSON.parse(raw) as Partial<Lead>;
   } catch {
@@ -231,8 +378,8 @@ function parseCurrentLead(prompt: string) {
   }
 }
 
-function localAgentResponse(systemPrompt: string) {
-  const userMessage = promptSection(systemPrompt, "USER MESSAGE");
+function localAgentResponse(systemPrompt: string): string {
+  const userMessage = promptSection(systemPrompt, "PROSPECT'S LATEST MESSAGE");
   const lead = parseCurrentLead(systemPrompt);
   const normalized = userMessage.toLowerCase();
   const wantsHuman = /\b(human|person|someone|call|demo|meeting|meet|sales rep|talk)\b/.test(normalized);
@@ -253,8 +400,10 @@ function localAgentResponse(systemPrompt: string) {
   } else if (asksIntegration) {
     reply =
       "CloudSync is designed to sit next to engineering workflows instead of forcing large files into Git. Which toolchain would you need it to fit into?";
+  } else if (!lead.name) {
+    reply = "Happy to help. Mind if I ask who I'm chatting with?";
   } else if (!lead.company) {
-    reply = "Happy to help. What company are you with?";
+    reply = "Great, thanks! And what company are you with?";
   } else if (!lead.useCase) {
     reply = "Got it. What are you trying to solve with file sync right now?";
   } else if (!lead.timeline) {
@@ -267,74 +416,18 @@ function localAgentResponse(systemPrompt: string) {
 
 <AGENT_DATA>
 {
-  "extracted": {},
+  "extracted": {
+    "name": ${lead.name ? `"${lead.name}"` : null},
+    "company": ${lead.company ? `"${lead.company}"` : null},
+    "role": ${lead.role ? `"${lead.role}"` : null},
+    "use_case": ${lead.useCase ? `"${lead.useCase}"` : null},
+    "budget": ${lead.budget ? `"${lead.budget}"` : null},
+    "timeline": ${lead.timeline ? `"${lead.timeline}"` : null}
+  },
   "status": "qualifying",
   "escalate": ${wantsHuman},
   "follow_up_needed": ${!wantsHuman},
   "summary": "Local fallback response generated without live Butterbase AI."
 }
 </AGENT_DATA>`;
-}
-
-const DEFAULT_MODEL = "minimax/minimax-m3";
-
-function activeModel() {
-  return Bun.env.BUTTERBASE_MODEL || DEFAULT_MODEL;
-}
-
-export async function callAgent(systemPrompt: string) {
-  if (!apiKey()) {
-    return localAgentResponse(systemPrompt);
-  }
-
-  const model = activeModel();
-  const app = appId();
-
-  // Primary: app-scoped OpenAI-compatible endpoint
-  if (app) {
-    const response = await fetch(`https://api.butterbase.ai/v1/${app}/chat/completions`, {
-      method: "POST",
-      headers: butterbaseHeaders(),
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: "Reply to the latest prospect message." }
-        ],
-        max_tokens: 500
-      })
-    });
-
-    if (response.ok) {
-      const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      const text = data.choices?.[0]?.message?.content;
-      if (text) return text;
-    } else {
-      const errorBody = await response.text().catch(() => "");
-      console.warn(`Butterbase app-scoped chat failed (${response.status}): ${errorBody}`);
-    }
-  }
-
-  // Fallback: gateway-mode OpenAI-compatible endpoint (no app_id)
-  const response = await fetch("https://api.butterbase.ai/v1/chat/completions", {
-    method: "POST",
-    headers: butterbaseHeaders(),
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: "Reply to the latest prospect message." }
-      ],
-      max_tokens: 500
-    })
-  });
-
-  if (!response.ok) {
-    const errorBody = await response.text().catch(() => "");
-    console.warn(`Butterbase AI unavailable; using local agent fallback. status=${response.status} body=${errorBody}`);
-    return localAgentResponse(systemPrompt);
-  }
-  const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
-  const text = data.choices?.[0]?.message?.content;
-  return text || "";
 }

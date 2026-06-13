@@ -5,7 +5,7 @@ import { sendPhotonMessage } from "./photon";
 import { normalizeAgentPatch, scoreLead, statusForScore } from "./scoring";
 import { store } from "./dataStore";
 import { debugLog } from "./debugLog";
-import type { AgentData, Business, Lead } from "./types";
+import type { AgentData, Business, ExtractedLeadFields, Lead } from "./types";
 
 const unsubscribeTriggers = ["stop", "unsubscribe", "remove me", "opt out", "optout", "not interested"];
 
@@ -50,18 +50,20 @@ export function parseAgentResponse(rawText: string): { reply: string; agentData:
   return { reply: reply || "Thanks, I got that. What would be most helpful to know next?", agentData };
 }
 
-function fallbackExtract(message: string): AgentData["extracted"] {
+function fallbackExtract(message: string): ExtractedLeadFields {
   const extracted: AgentData["extracted"] = {};
-  const nameMatch = message.match(/\b(?:my name is|i am|i'm|this is)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/);
+  // Name: "my name is X", "I'm X", "I am X", "this is X" — case-insensitive
+  const nameMatch = message.match(/\b(?:my name is|i am|i'm|this is)\s+([A-Za-z][A-Za-z]+(?:\s+[A-Za-z][A-Za-z]+)?)/i);
+  // Company: "at|from|for X", "the company is X", "my company is X", "work at X", "works at X"
   const companyMatch = message.match(
-    /\b(?:at|from|for)\s+([A-Z][A-Za-z0-9&-]*(?:\s+[A-Z][A-Za-z0-9&-]*){0,3})(?=[.,;!?]|\s+(?:and|with|that|who|we|i)\b|$)/
+    /\b(?:at|from|for|the company is|my company is|our company is|work at|works at)\s+([A-Za-z][A-Za-z0-9&.-]*(?:\s+[A-Za-z][A-Za-z0-9&.-]*){0,3})(?=[.,;!?]|\s+(?:and|with|that|who|we|i|the)\b|$)/i
   );
   const roleMatch = message.match(
-    /\b(?:i am|i'm|as|role is|title is|i run|i lead|head of)\s+(?:the\s+)?([A-Za-z][A-Za-z\s-]{2,40}?)(?=[.,;!?]|\s+(?:at|from|for|and|with|we)\b|$)/i
+    /\b(?:i am|i'm|as|role is|title is|i run|i lead|head of|i work as|my role is)\s+(?:the\s+)?([A-Za-z][A-Za-z\s-]{2,40}?)(?=[.,;!?]|\s+(?:at|from|for|and|with|we)\b|$)/i
   );
   const emailMatch = message.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
-  const budgetMatch = message.match(/\$[\d,.]+(?:\s?[-–]\s?\$?[\d,.]+)?\s?(?:k|m|\/mo|per month|monthly)?/i);
-  const timelineMatch = message.match(/\b(?:asap|this quarter|next quarter|this month|next month|q[1-4]|[0-9]+\s+(?:days|weeks|months))\b/i);
+  const budgetMatch = message.match(/\$[\d,.]+(?:\s?[-–]\s?\$?[\d,.]+)?\s?(?:k|m|\/mo|per month|monthly|budget)?/i);
+  const timelineMatch = message.match(/\b(?:asap|soon|immediately|this quarter|next quarter|this month|next month|q[1-4]|[0-9]+\s+(?:days|weeks|months|weeks?))\b/i);
 
   if (nameMatch) extracted.name = nameMatch[1].trim();
   if (companyMatch) extracted.company = companyMatch[1].trim();
@@ -69,7 +71,7 @@ function fallbackExtract(message: string): AgentData["extracted"] {
   if (emailMatch) extracted.email = emailMatch[0];
   if (budgetMatch) extracted.budget = budgetMatch[0];
   if (timelineMatch) extracted.timeline = timelineMatch[0];
-  if (/\b(?:sales|lead|follow-up|follow up|pipeline|sdr|inbound|file sync|audit|security|handoff|collaboration)\b/i.test(message)) {
+  if (/\b(?:sales|lead|follow-up|follow up|pipeline|sdr|inbound|file sync|audit|security|handoff|collaboration|sync|cloud)\b/i.test(message)) {
     extracted.use_case = message.length > 140 ? `${message.slice(0, 137)}...` : message;
   }
 
@@ -228,27 +230,30 @@ export async function processInboundMessage(input: {
   // Check for closing signals before generating a reply
   const isClosing = isClosingSignal(input.body, history);
 
-  const prompt = buildSystemPrompt(business, latestLead, history, ragContext, input.body);
-  const rawResponse = await callAgent(prompt).catch((error) => {
-    debugLog("error", "agent", "LLM call failed; using emergency fallback", { error: error instanceof Error ? error.message : String(error) });
-    return `Sorry, I'm having a quick technical issue. I'll have a human follow up with you shortly.
+  // Scan ALL conversation history for any missed BANT extraction
+  const historyExtracted: Record<string, string | null> = {};
+  for (const msg of history) {
+    if (msg.role === "user") {
+      const extracted = fallbackExtract(msg.content) || {};
+      for (const [key, val] of Object.entries(extracted)) {
+        if (val && !historyExtracted[key]) {
+          historyExtracted[key] = val;
+        }
+      }
+    }
+  }
 
-<AGENT_DATA>
-{
-  "extracted": {},
-  "status": "hot",
-  "escalate": true,
-  "follow_up_needed": false,
-  "summary": "LLM failure - manual follow-up needed"
-}
-</AGENT_DATA>`;
+  const prompt = buildSystemPrompt(business, latestLead, history, ragContext, input.body);
+  const { reply, agentData } = await callAgent(prompt).catch((error) => {
+    debugLog("error", "agent", "LLM call failed; using emergency fallback", { error: error instanceof Error ? error.message : String(error) });
+    return { reply: "Sorry, I'm having a quick technical issue. I'll have a human follow up with you shortly.", agentData: { extracted: {}, status: "hot" as const, escalate: true, follow_up_needed: false, summary: "LLM failure - manual follow-up needed" } as AgentData };
   });
-  const { reply, agentData } = parseAgentResponse(rawResponse);
   debugLog("info", "agent", "Agent response parsed", {
     replyPreview: `${reply.slice(0, 80)}${reply.length > 80 ? "..." : ""}`,
     agentData
   });
-  agentData.extracted = { ...fallbackExtract(input.body), ...(agentData.extracted || {}) };
+  // Merge: history scan first, then current message, then LLM (LLM wins)
+  agentData.extracted = { ...historyExtracted, ...fallbackExtract(input.body), ...(agentData.extracted || {}) };
   const patch = normalizeAgentPatch(agentData);
   const scoredLead = (await store.getLead(lead.id)) || lead;
   const leadScore = scoreLead(scoredLead, patch, input.body);
@@ -397,10 +402,8 @@ export async function checkFollowUps() {
         `Reply with ONLY the follow-up text message, nothing else.`,
       ].join("\n");
 
-      const llmResponse = await callAgent(followUpPrompt);
-      // Strip any <AGENT_DATA> blocks the LLM might return
-      const parsed = llmResponse.replace(/<AGENT_DATA>[\s\S]*?<\/AGENT_DATA>/, "").trim();
-      body = parsed || `Hey ${lead.name || "there"} — just wanted to check back in. Any thoughts on what we discussed?`;
+      const { reply: llmReply } = await callAgent(followUpPrompt);
+      body = llmReply.trim() || `Hey ${lead.name || "there"} — just wanted to check back in. Any thoughts on what we discussed?`;
     } catch {
       // Fall back to hardcoded template if LLM fails
       body = `Hey ${lead.name || "there"} — just wanted to check back in. Any thoughts on what we discussed?`;
