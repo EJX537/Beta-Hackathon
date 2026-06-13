@@ -1,4 +1,4 @@
-export type LeadStatus = "new" | "qualifying" | "warm" | "hot" | "converted" | "dead";
+export type LeadStatus = "new" | "qualifying" | "warm" | "hot" | "converted" | "dead" | "meeting_booked";
 export type MessageRole = "user" | "assistant";
 
 export type Business = {

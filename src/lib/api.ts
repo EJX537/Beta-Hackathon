@@ -99,6 +99,43 @@ export async function sendManualReply(leadId: string, content: string) {
   }
 }
 
+export async function bookMeeting(
+  leadId: string,
+  data: {
+    startTime: string;
+    endTime: string;
+    timeZone?: string;
+    summary?: string;
+    attendeeEmail?: string;
+    attendeeName?: string;
+  }
+): Promise<{ success: boolean; event?: any; error?: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(`/api/leads/${leadId}/book-meeting`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+      signal: controller.signal,
+    });
+    return await res.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function getCalendarStatus(): Promise<{ configured: boolean; calendarId: string | null }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch("/api/calendar/status", { signal: controller.signal });
+    return await res.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function addDemoDoc(businessId: string) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);

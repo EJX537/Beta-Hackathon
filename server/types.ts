@@ -1,4 +1,4 @@
-export type LeadStatus = "new" | "qualifying" | "warm" | "hot" | "converted" | "dead";
+export type LeadStatus = "new" | "qualifying" | "warm" | "hot" | "converted" | "dead" | "meeting_booked";
 export type MessageRole = "user" | "assistant";
 export type MessagePlatform = "imessage" | "sms" | string;
 
@@ -78,7 +78,34 @@ export type AgentData = {
   escalate?: boolean;
   follow_up_needed?: boolean;
   summary?: string;
+  book_meeting?: {
+    startTime: string;
+    endTime: string;
+    timeZone?: string;
+    attendeeEmail?: string;
+  } | null;
 };
+
+export interface BookingRequest {
+  startTime: string;
+  endTime: string;
+  timeZone?: string;
+  summary?: string;
+  attendeeEmail?: string;
+  attendeeName?: string;
+}
+
+export interface BookingResult {
+  success: boolean;
+  event?: {
+    id?: string;
+    htmlLink?: string;
+    hangoutLink?: string;
+    start?: string;
+    end?: string;
+  };
+  error?: string;
+}
 
 export type DashboardState = {
   businesses: Business[];

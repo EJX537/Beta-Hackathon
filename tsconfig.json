@@ -16,7 +16,7 @@
     "noEmit": true,
     "jsx": "preserve",
     "jsxImportSource": "solid-js",
-    "types": ["bun-types"]
+    "types": ["bun-types", "vitest/globals"]
   },
   "include": ["src", "server", "vite.config.ts"]
 }

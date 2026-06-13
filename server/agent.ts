@@ -1,5 +1,6 @@
 import "./env";
 import { buildSystemPrompt, callAgent, queryProductContext } from "./butterbase";
+import { createCalendarEvent } from "./calendar";
 import { sendPhotonMessage } from "./photon";
 import { normalizeAgentPatch, scoreLead, statusForScore } from "./scoring";
 import { store } from "./dataStore";
@@ -8,9 +9,29 @@ import type { AgentData, Business, Lead } from "./types";
 
 const unsubscribeTriggers = ["stop", "unsubscribe", "remove me", "opt out", "optout", "not interested"];
 
+const closingSignals = [
+  "bye", "goodbye", "talk to you later", "talk later", "talk soon",
+  "have a good day", "take care", "see you later",
+  "that's all", "i'm done", "all good",
+  "i'll think about it", "let me think about it", "i'll think it over",
+  "i'll get back to you", "i'll reach out", "let me get back to you",
+  "thanks for your time", "appreciate your help", "thanks for the info",
+  "thanks, i'll", "thank you, i'll",
+];
+
 export function isUnsubscribeRequest(message: string) {
   const normalized = message.toLowerCase();
   return unsubscribeTriggers.some((trigger) => normalized.includes(trigger));
+}
+
+function isClosingSignal(body: string, history: { role: string; content: string }[]): boolean {
+  const normalized = body.toLowerCase().trim();
+  // Short messages only — long messages with substance shouldn't trigger
+  if (normalized.length > 120) return false;
+  // Only trigger if the conversation has at least 3 exchanges (not the first message)
+  const userMessages = history.filter((m) => m.role === "user").length;
+  if (userMessages < 2) return false;
+  return closingSignals.some((signal) => normalized.includes(signal));
 }
 
 export function parseAgentResponse(rawText: string): { reply: string; agentData: AgentData } {
@@ -203,6 +224,10 @@ export async function processInboundMessage(input: {
   });
   debugLog("info", "agent", "RAG context loaded", { hasContext: ragContext.length > 0, characters: ragContext.length });
   const latestLead = (await store.getLead(lead.id)) || lead;
+
+  // Check for closing signals before generating a reply
+  const isClosing = isClosingSignal(input.body, history);
+
   const prompt = buildSystemPrompt(business, latestLead, history, ragContext, input.body);
   const rawResponse = await callAgent(prompt).catch((error) => {
     debugLog("error", "agent", "LLM call failed; using emergency fallback", { error: error instanceof Error ? error.message : String(error) });
@@ -226,7 +251,7 @@ export async function processInboundMessage(input: {
   agentData.extracted = { ...fallbackExtract(input.body), ...(agentData.extracted || {}) };
   const patch = normalizeAgentPatch(agentData);
   const scoredLead = (await store.getLead(lead.id)) || lead;
-  const leadScore = scoreLead(scoredLead, patch);
+  const leadScore = scoreLead(scoredLead, patch, input.body);
   const status = statusForScore(leadScore, agentData.status);
   debugLog("info", "agent", "Lead score calculated", { leadId: lead.id, score: leadScore, status, patch });
   const updatedLead = await store.updateLead(lead.id, {
@@ -236,19 +261,87 @@ export async function processInboundMessage(input: {
     lastMessageAt: new Date().toISOString()
   });
 
+  let replyWithMeetingLink = reply;
+
+  // Auto-book meeting if the agent set book_meeting in its response
+  if (agentData.book_meeting && agentData.book_meeting.startTime && agentData.book_meeting.endTime) {
+    debugLog("info", "agent", "Auto-booking meeting from agent response", { booking: agentData.book_meeting });
+    const latestLeadData = (await store.getLead(lead.id)) || lead;
+    const bookingResult = await createCalendarEvent({
+      summary: `Meeting with ${latestLeadData.name || latestLeadData.phoneNumber} - ${business.name}`,
+      description: `Meeting booked via TextRep AI agent.\n\nLead: ${latestLeadData.name || "Unknown"}\nCompany: ${latestLeadData.company || "N/A"}\nPhone: ${latestLeadData.phoneNumber}`,
+      startTime: agentData.book_meeting.startTime,
+      endTime: agentData.book_meeting.endTime,
+      timeZone: agentData.book_meeting.timeZone || "America/New_York",
+      attendeeEmail: agentData.book_meeting.attendeeEmail || undefined,
+    });
+
+    if (bookingResult.success && bookingResult.event) {
+      const hangoutLink = bookingResult.event.hangoutLink || "";
+      const eventLink = bookingResult.event.htmlLink || "";
+      const existingNotes = latestLeadData.notes || "";
+      const bookingNote = `\n[Meeting booked: ${new Date(agentData.book_meeting.startTime).toLocaleString()} - ${new Date(agentData.book_meeting.endTime).toLocaleString()}]` +
+        `${hangoutLink ? `\n[Google Meet: ${hangoutLink}]` : ""}` +
+        `${eventLink ? `\n[Calendar: ${eventLink}]` : ""}`;
+
+      await store.updateLead(lead.id, {
+        status: "meeting_booked",
+        notes: (existingNotes + bookingNote).trim(),
+      });
+
+      // Append meeting link to the reply
+      const meetLink = hangoutLink || eventLink || "";
+      if (meetLink) {
+        replyWithMeetingLink = reply + `\n\nHere's your Google Meet link: ${meetLink}`;
+      }
+      debugLog("info", "agent", "Meeting auto-booked successfully", { hangoutLink, eventId: bookingResult.event.id });
+    } else {
+      debugLog("warn", "agent", "Failed to auto-book meeting", { error: bookingResult.error });
+    }
+  }
+
   await store.addConversation({
     leadId: lead.id,
     businessId: business.id,
     role: "assistant",
-    content: reply
+    content: replyWithMeetingLink
   });
 
   if (input.sendReply) {
-    await input.sendReply(reply);
+    await input.sendReply(replyWithMeetingLink);
     debugLog("info", "agent", "Assistant reply sent through inbound Spectrum reply handle", { leadId: lead.id });
   } else {
-    await sendPhotonMessage({ to: input.from, from: input.to, body: reply, platform: input.platform });
+    await sendPhotonMessage({ to: input.from, from: input.to, body: replyWithMeetingLink, platform: input.platform });
     debugLog("info", "agent", "Assistant reply sent or dry-run logged", { leadId: lead.id });
+  }
+
+  // End-of-conversation debrief: if closing signal detected and lead not hot/escalated, mark as dead
+  if (isClosing && leadScore < business.leadScoreThreshold && !agentData.escalate) {
+    const conversationSummary = history
+      .slice(-10)
+      .map((m) => `${m.role === "user" ? "Prospect" : "Agent"}: ${m.content.slice(0, 200)}`)
+      .join("\n");
+    const debriefNote = [
+      `[Conversation ended: ${new Date().toLocaleString()}]`,
+      `Lead closing signal detected: "${input.body.slice(0, 100)}"`,
+      `Final score: ${leadScore}/100`,
+      `Agent summary: ${agentData.summary || "None captured"}`,
+      `--- Last messages ---`,
+      conversationSummary,
+    ].join("\n");
+    const existingNotes = (await store.getLead(lead.id))?.notes || "";
+    await store.updateLead(lead.id, {
+      status: "dead",
+      notes: (existingNotes + "\n" + debriefNote).trim(),
+      followUpAt: undefined,
+      followUpSent: true,
+    });
+    debugLog("info", "agent", "Lead marked as dead after closing signal", {
+      leadId: lead.id,
+      score: leadScore,
+      signal: input.body.slice(0, 60),
+    });
+    return { lead: await store.getLead(lead.id), reply: replyWithMeetingLink };
   }
 
   const shouldEscalate = Boolean(agentData.escalate) || leadScore >= business.leadScoreThreshold;
@@ -281,7 +374,38 @@ export async function checkFollowUps() {
   for (const lead of dueLeads) {
     const business = await store.getBusiness(lead.businessId);
     if (!business) continue;
-    const body = `Hey ${lead.name || "there"} - just wanted to check back in. Did you have any other questions about ${business.name}?`;
+
+    // Try to generate a contextual follow-up using the LLM
+    const history = await store.getConversationForLead(lead.id, 10);
+    let body: string;
+
+    try {
+      const contextSummary = history
+        .map((m) => `${m.role === "user" ? "Prospect" : "Agent"}: ${m.content.slice(0, 300)}`)
+        .join("\n");
+      const followUpPrompt = [
+        `You are ${business.agentName}, a sales agent for ${business.name}.`,
+        `Your prospect ${lead.name || "there"} went silent. Send a SHORT follow-up text message (1-2 sentences) that:`,
+        `- References what you last discussed`,
+        `- Is friendly and casual, not pushy`,
+        `- Ends with an open question`,
+        `- Feels natural as a text message (no markdown, no emoji overload)`,
+        ``,
+        `--- Last conversation ---`,
+        contextSummary,
+        ``,
+        `Reply with ONLY the follow-up text message, nothing else.`,
+      ].join("\n");
+
+      const llmResponse = await callAgent(followUpPrompt);
+      // Strip any <AGENT_DATA> blocks the LLM might return
+      const parsed = llmResponse.replace(/<AGENT_DATA>[\s\S]*?<\/AGENT_DATA>/, "").trim();
+      body = parsed || `Hey ${lead.name || "there"} — just wanted to check back in. Any thoughts on what we discussed?`;
+    } catch {
+      // Fall back to hardcoded template if LLM fails
+      body = `Hey ${lead.name || "there"} — just wanted to check back in. Any thoughts on what we discussed?`;
+    }
+
     await sendPhotonMessage({ to: lead.phoneNumber, from: business.phoneNumber, body, platform: lead.platform });
     await store.addConversation({ leadId: lead.id, businessId: business.id, role: "assistant", content: body });
     await store.updateLead(lead.id, { followUpSent: true });

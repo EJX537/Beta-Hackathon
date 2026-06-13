@@ -23,7 +23,9 @@ import {
 } from "lucide-solid";
 import {
     addDemoDoc,
+    bookMeeting,
     clearDebugEvents,
+    getCalendarStatus,
     getDebugDiagnostics,
     getDebugEvents,
     getState,
@@ -32,15 +34,26 @@ import {
     updateLead,
 } from "./lib/api";
 import type { Business, LeadStatus } from "./lib/types";
+import { Calendar } from "lucide-solid";
 import { LeadCard } from "./components/LeadCard";
 import { Conversation } from "./components/Conversation";
 import { Metric } from "./components/Metric";
+
+interface ButterbaseChangeEvent {
+    type: "change";
+    table: string;
+    op: "INSERT" | "UPDATE" | "DELETE";
+    record: Record<string, unknown>;
+    old_record: Record<string, unknown> | null;
+    timestamp: string;
+}
 
 const statuses: LeadStatus[] = [
     "new",
     "qualifying",
     "warm",
     "hot",
+    "meeting_booked",
     "converted",
     "dead",
 ];
@@ -66,6 +79,15 @@ export default function App() {
     );
     const [saving, setSaving] = createSignal(false);
     const [error, setError] = createSignal<string | null>(null);
+    const [showingBookingForm, setShowingBookingForm] = createSignal(false);
+    const [bookingSaving, setBookingSaving] = createSignal(false);
+    const [calendarConfigured, setCalendarConfigured] = createSignal(false);
+    const [bookingResult, setBookingResult] = createSignal<{
+        success: boolean;
+        event?: any;
+        error?: string;
+    } | null>(null);
+    const [bookingError, setBookingError] = createSignal<string | null>(null);
 
     const dashboard = createMemo(() => state.latest || state());
     const business = createMemo(() => dashboard()?.businesses[0]);
@@ -106,12 +128,41 @@ export default function App() {
     }
 
     onMount(() => {
-        const interval = setInterval(() => {
-            refetch();
-            refetchDiagnostics();
-            refetchDebugEvents();
-        }, 4000);
-        onCleanup(() => clearInterval(interval));
+        // Check if Google Calendar is configured
+        getCalendarStatus().then((status) => setCalendarConfigured(status.configured)).catch(() => {});
+
+        // Initial fetch to populate dashboard
+        refetch();
+        refetchDiagnostics();
+        refetchDebugEvents();
+
+        // Connect to SSE for real-time push updates
+        const eventSource = new EventSource("/api/events");
+
+        eventSource.addEventListener("connected", () => {
+            console.log("[realtime] SSE connected");
+        });
+
+        eventSource.addEventListener("message", (event) => {
+            try {
+                const msg: ButterbaseChangeEvent = JSON.parse(event.data);
+                if (msg.type !== "change") return;
+
+                // For any change event, just refetch — no need for complex local merging
+                // when the server returns the full state quickly
+                refetch();
+            } catch {
+                // skip malformed messages
+            }
+        });
+
+        eventSource.addEventListener("error", () => {
+            console.log("[realtime] SSE connection error, will auto-reconnect");
+        });
+
+        onCleanup(() => {
+            eventSource.close();
+        });
     });
 
     async function saveBusiness(form: HTMLFormElement, current: Business) {
@@ -358,6 +409,174 @@ export default function App() {
                                             )}
                                         </For>
                                     </dl>
+
+                                    <Show when={calendarConfigured() && activeLead() && !["dead", "converted"].includes(activeLead()!.status)}>
+                                        <div class="mt-5 border-t border-black/10 pt-4">
+                                            <div class="flex items-center justify-between">
+                                                <h3 class="text-sm font-semibold">
+                                                    <Calendar size={14} class="inline mr-1" />
+                                                    Meeting
+                                                </h3>
+                                                <Show when={activeLead()?.status !== "meeting_booked"}>
+                                                    <button
+                                                        type="button"
+                                                        class="text-xs font-medium text-blue-600 hover:text-blue-800"
+                                                        onClick={() => setShowingBookingForm(!showingBookingForm())}
+                                                    >
+                                                        {showingBookingForm() ? "Cancel" : "Book Meeting"}
+                                                    </button>
+                                                </Show>
+                                            </div>
+
+                                            {/* Show meeting link if already booked */}
+                                            <Show when={activeLead()?.status === "meeting_booked" || bookingResult()?.success}>
+                                                <div class="mt-2 space-y-2">
+                                                    <Show when={(() => {
+                                                        const lead = activeLead();
+                                                        const match = lead?.notes?.match(/Google Meet: ([^\]]+)/);
+                                                        const url = match?.[1];
+                                                        return url;
+                                                    })() as any}>
+                                                        {(url) => (
+                                                            <a
+                                                                href={url()}
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                                class="block rounded-lg bg-moss/10 p-3 text-sm font-medium text-moss hover:bg-moss/20"
+                                                            >
+                                                                <Calendar size={14} class="inline mr-1" />
+                                                                Join Google Meet
+                                                            </a>
+                                                        )}
+                                                    </Show>
+                                                    <div class="text-xs text-ink/55">
+                                                        Meeting confirmed
+                                                    </div>
+                                                </div>
+                                            </Show>
+
+                                            {/* Booking form */}
+                                            <Show when={showingBookingForm() && activeLead()?.status !== "meeting_booked"}>
+                                                <form
+                                                    class="mt-3 space-y-3"
+                                                    onSubmit={async (event) => {
+                                                        event.preventDefault();
+                                                        const lead = activeLead();
+                                                        if (!lead) return;
+                                                        const form = event.currentTarget;
+                                                        const data = new FormData(form);
+                                                        const date = String(data.get("date") || "");
+                                                        const time = String(data.get("time") || "");
+                                                        const duration = Number(data.get("duration") || 30);
+                                                        const attendeeEmail = String(data.get("attendeeEmail") || "");
+                                                        const attendeeName = String(data.get("attendeeName") || "");
+
+                                                        if (!date || !time) {
+                                                            setBookingError("Date and time are required");
+                                                            return;
+                                                        }
+
+                                                        const startDateTime = `${date}T${time}:00`;
+                                                        const startMs = new Date(startDateTime).getTime();
+                                                        const endMs = startMs + duration * 60 * 1000;
+                                                        const endDateTime = new Date(endMs).toISOString();
+
+                                                        setBookingSaving(true);
+                                                        setBookingError(null);
+                                                        try {
+                                                            const result = await bookMeeting(lead.id, {
+                                                                startTime: new Date(startMs).toISOString(),
+                                                                endTime: endDateTime,
+                                                                timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                                                                summary: `Meeting with ${lead.name || lead.phoneNumber} - ${business()?.name || "TextRep"}`,
+                                                                attendeeEmail: attendeeEmail || undefined,
+                                                                attendeeName: attendeeName || undefined,
+                                                            });
+                                                            setBookingResult(result);
+                                                            if (result.success) {
+                                                                setShowingBookingForm(false);
+                                                                refetch();
+                                                            } else {
+                                                                setBookingError(result.error || "Booking failed");
+                                                            }
+                                                        } catch (e) {
+                                                            setBookingError(e instanceof Error ? e.message : "Booking failed");
+                                                        } finally {
+                                                            setBookingSaving(false);
+                                                        }
+                                                    }}
+                                                >
+                                                    <label class="block text-xs">
+                                                        <span class="font-medium">Date</span>
+                                                        <input
+                                                            name="date"
+                                                            type="date"
+                                                            class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2 text-sm"
+                                                            required
+                                                        />
+                                                    </label>
+                                                    <label class="block text-xs">
+                                                        <span class="font-medium">Time</span>
+                                                        <input
+                                                            name="time"
+                                                            type="time"
+                                                            class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2 text-sm"
+                                                            required
+                                                        />
+                                                    </label>
+                                                    <label class="block text-xs">
+                                                        <span class="font-medium">Duration</span>
+                                                        <select
+                                                            name="duration"
+                                                            class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2 text-sm"
+                                                        >
+                                                            <option value="30">30 minutes</option>
+                                                            <option value="60">60 minutes</option>
+                                                        </select>
+                                                    </label>
+                                                    <label class="block text-xs">
+                                                        <span class="font-medium">Prospect email</span>
+                                                        <input
+                                                            name="attendeeEmail"
+                                                            type="email"
+                                                            value={activeLead()?.email || ""}
+                                                            class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2 text-sm"
+                                                            placeholder="for calendar invite"
+                                                        />
+                                                    </label>
+                                                    <label class="block text-xs">
+                                                        <span class="font-medium">Prospect name</span>
+                                                        <input
+                                                            name="attendeeName"
+                                                            value={activeLead()?.name || ""}
+                                                            class="mt-1 w-full rounded-lg border border-black/10 px-3 py-2 text-sm"
+                                                        />
+                                                    </label>
+                                                    <Show when={bookingError()}>
+                                                        <div class="text-xs text-red-600">{bookingError()}</div>
+                                                    </Show>
+                                                    <button
+                                                        type="submit"
+                                                        disabled={bookingSaving()}
+                                                        class="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-moss px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+                                                    >
+                                                        <Calendar size={14} />
+                                                        {bookingSaving() ? "Booking..." : "Confirm Booking"}
+                                                    </button>
+                                                </form>
+                                            </Show>
+                                        </div>
+                                    </Show>
+
+                                    <Show when={!calendarConfigured() && activeLead()}>
+                                        <div class="mt-5 border-t border-black/10 pt-4">
+                                            <div class="flex items-center gap-2 text-xs text-ink/45">
+                                                <Calendar size={12} />
+                                                Calendar not configured
+                                            </div>
+                                        </div>
+                                    </Show>
+
                                     <div class="mt-5 grid grid-cols-2 gap-2">
                                         <button
                                             type="button"

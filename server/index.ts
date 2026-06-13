@@ -1,11 +1,13 @@
 import "./env";
 import { checkFollowUps, processInboundMessage } from "./agent";
+import { createCalendarEvent, getCalendarStatus } from "./calendar";
 import { getStoreMode, store } from "./dataStore";
 import { ingestProductDoc } from "./butterbase";
 import { sendPhotonMessage } from "./photon";
 import { clearDebugEvents, debugLog, getDebugEvents, maskPhone } from "./debugLog";
 import { getSpectrumStatus } from "./spectrumClient";
 import { startSpectrumListener } from "./spectrumListener";
+import { addSSEClient, removeSSEClient, shutdown as realtimeShutdown } from "./realtime";
 
 const port = Number(Bun.env.PORT || 3100);
 const hostname = Bun.env.HOST || "127.0.0.1";
@@ -50,6 +52,56 @@ Bun.serve({
     const url = new URL(req.url);
 
     if (req.method === "OPTIONS") return json({});
+
+    // SSE endpoint for real-time push updates
+    if (url.pathname === "/api/events" && req.method === "GET") {
+      const id = crypto.randomUUID();
+
+      const stream = new ReadableStream({
+        start(controller) {
+          const client = {
+            id,
+            write(data: string) {
+              try {
+                controller.enqueue(new TextEncoder().encode(`event: message\ndata: ${data}\n\n`));
+              } catch {
+                // stream closed
+              }
+            },
+            close() {
+              try {
+                controller.close();
+              } catch {
+                // already closed
+              }
+            },
+          };
+
+          // Send initial connected event
+          try {
+            controller.enqueue(new TextEncoder().encode(`event: connected\ndata: {"type":"connected"}\n\n`));
+          } catch {
+            // client already disconnected
+          }
+
+          addSSEClient(client);
+
+          // Remove client on disconnect
+          req.signal.addEventListener("abort", () => {
+            removeSSEClient(client);
+          });
+        },
+      });
+
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+          "Access-Control-Allow-Origin": "*",
+        },
+      });
+    }
 
     if (url.pathname === "/health") {
       return json({ ok: true, service: "textrep-api", store: getStoreMode() });
@@ -308,6 +360,57 @@ Bun.serve({
       return json({ received: true });
     }
 
+    // GET /api/calendar/status — check if Google Calendar is configured
+    if (url.pathname === "/api/calendar/status" && req.method === "GET") {
+      return json(getCalendarStatus());
+    }
+
+    // POST /api/leads/:id/book-meeting — book a Google Calendar meeting for a lead
+    const bookMatch = url.pathname.match(/^\/api\/leads\/([^/]+)\/book-meeting$/);
+    if (bookMatch && req.method === "POST") {
+      const lead = await store.getLead(bookMatch[1]);
+      if (!lead) return json({ error: "Lead not found" }, { status: 404 });
+
+      const business = await store.getBusiness(lead.businessId);
+      if (!business) return json({ error: "Business not found" }, { status: 404 });
+
+      const payload = await req.json().catch(() => ({}));
+      const { startTime, endTime, timeZone, summary, attendeeEmail: rawAttendeeEmail, attendeeName } = payload as Record<string, string | undefined>;
+
+      if (!startTime || !endTime) {
+        return json({ error: "startTime and endTime are required" }, { status: 400 });
+      }
+
+      const eventSummary = summary || `Meeting with ${lead.name || lead.phoneNumber} - ${business.name}`;
+
+      const result = await createCalendarEvent({
+        summary: eventSummary,
+        description: `Meeting booked via TextRep AI agent.\n\nLead: ${lead.name || "Unknown"}\nCompany: ${lead.company || "N/A"}\nPhone: ${lead.phoneNumber}\n${attendeeName ? `Contact: ${attendeeName}` : ""}`,
+        startTime,
+        endTime,
+        timeZone: timeZone || "America/New_York",
+        attendeeEmail: rawAttendeeEmail || undefined,
+      });
+
+      if (result.success && result.event) {
+        // Update lead status to meeting_booked and store event info in notes
+        const hangoutLink = result.event.hangoutLink || "";
+        const eventLink = result.event.htmlLink || "";
+        const existingNotes = lead.notes || "";
+        const bookingNote = `\n[Meeting booked: ${new Date(startTime).toLocaleString()} - ${new Date(endTime).toLocaleString()}]` +
+          `${hangoutLink ? `\n[Google Meet: ${hangoutLink}]` : ""}` +
+          `${eventLink ? `\n[Calendar: ${eventLink}]` : ""}`;
+        const updatedNotes = (existingNotes + bookingNote).trim();
+
+        await store.updateLead(lead.id, {
+          status: "meeting_booked",
+          notes: updatedNotes,
+        });
+      }
+
+      return json(result);
+    }
+
     return json({ error: "Not found" }, { status: 404 });
   }
 });
@@ -318,3 +421,13 @@ setInterval(() => {
 
 console.log(`TextRep API running on http://${hostname}:${port}`);
 startSpectrumListener();
+
+// Graceful shutdown
+process.on("SIGINT", () => {
+  realtimeShutdown();
+  process.exit(0);
+});
+process.on("SIGTERM", () => {
+  realtimeShutdown();
+  process.exit(0);
+});
