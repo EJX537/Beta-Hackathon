@@ -1,0 +1,98 @@
+{
+  "name": "create textrep tables",
+  "schema": {
+    "tables": {
+      "businesses": {
+        "columns": {
+          "id": { "type": "uuid", "primaryKey": true, "default": "gen_random_uuid()" },
+          "name": { "type": "text", "nullable": false },
+          "description": { "type": "text", "default": "''" },
+          "phone_number": { "type": "text", "nullable": false, "unique": true },
+          "owner_email": { "type": "text", "nullable": false },
+          "slack_webhook_url": { "type": "text" },
+          "alert_email": { "type": "text" },
+          "lead_score_threshold": { "type": "integer", "default": "70" },
+          "calendly_url": { "type": "text" },
+          "human_name": { "type": "text" },
+          "agent_name": { "type": "text", "default": "'Alex'" },
+          "created_at": { "type": "timestamptz", "default": "now()" },
+          "updated_at": { "type": "timestamptz", "default": "now()" }
+        }
+      },
+      "leads": {
+        "columns": {
+          "id": { "type": "uuid", "primaryKey": true, "default": "gen_random_uuid()" },
+          "business_id": {
+            "type": "uuid",
+            "nullable": false,
+            "references": { "table": "businesses", "column": "id", "onDelete": "CASCADE" }
+          },
+          "phone_number": { "type": "text", "nullable": false },
+          "name": { "type": "text" },
+          "email": { "type": "text" },
+          "company": { "type": "text" },
+          "role": { "type": "text" },
+          "use_case": { "type": "text" },
+          "budget": { "type": "text" },
+          "timeline": { "type": "text" },
+          "lead_score": { "type": "integer", "default": "0" },
+          "status": { "type": "text", "default": "'new'" },
+          "platform": { "type": "text", "default": "'sms'" },
+          "last_message_at": { "type": "timestamptz" },
+          "follow_up_at": { "type": "timestamptz" },
+          "follow_up_sent": { "type": "boolean", "default": "false" },
+          "escalated": { "type": "boolean", "default": "false" },
+          "notes": { "type": "text" },
+          "created_at": { "type": "timestamptz", "default": "now()" },
+          "updated_at": { "type": "timestamptz", "default": "now()" }
+        },
+        "indexes": {
+          "leads_business_phone_unique": { "columns": ["business_id", "phone_number"], "unique": true },
+          "leads_business_status_idx": { "columns": ["business_id", "status"] },
+          "leads_last_message_idx": { "columns": ["last_message_at"] }
+        }
+      },
+      "conversations": {
+        "columns": {
+          "id": { "type": "uuid", "primaryKey": true, "default": "gen_random_uuid()" },
+          "lead_id": {
+            "type": "uuid",
+            "nullable": false,
+            "references": { "table": "leads", "column": "id", "onDelete": "CASCADE" }
+          },
+          "business_id": {
+            "type": "uuid",
+            "nullable": false,
+            "references": { "table": "businesses", "column": "id", "onDelete": "CASCADE" }
+          },
+          "provider_message_id": { "type": "text" },
+          "role": { "type": "text", "nullable": false },
+          "content": { "type": "text", "nullable": false },
+          "timestamp": { "type": "timestamptz", "default": "now()" }
+        },
+        "indexes": {
+          "conversations_lead_timestamp_idx": { "columns": ["lead_id", "timestamp"] },
+          "conversations_provider_message_idx": { "columns": ["provider_message_id"] }
+        }
+      },
+      "docs": {
+        "columns": {
+          "id": { "type": "uuid", "primaryKey": true, "default": "gen_random_uuid()" },
+          "business_id": {
+            "type": "uuid",
+            "nullable": false,
+            "references": { "table": "businesses", "column": "id", "onDelete": "CASCADE" }
+          },
+          "filename": { "type": "text", "nullable": false },
+          "file_type": { "type": "text", "nullable": false },
+          "rag_doc_id": { "type": "text" },
+          "status": { "type": "text", "default": "'processing'" },
+          "uploaded_at": { "type": "timestamptz", "default": "now()" }
+        },
+        "indexes": {
+          "docs_business_idx": { "columns": ["business_id"] }
+        }
+      }
+    }
+  }
+}
